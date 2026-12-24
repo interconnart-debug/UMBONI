@@ -1,4 +1,4 @@
-name: Publish UMBONI INITIATOR 1.0 & UMBONI RECEIVER 1.0 Releases
+name: Publish Umboni Initiator 1.1 & Umboni Receiver 1.1 Releases
 
 on:
   push:
@@ -69,19 +69,19 @@ jobs:
             exit 1
           fi
 
-      - name: Publish UMBONI INITIATOR 1.0 release
+      - name: Publish Umboni Initiator 1.1 release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="umboni-initiator-v1.0"
-          TITLE="UMBONI INITIATOR 1.0"
+          TAG="umboni-initiator-v1.1"
+          TITLE="Umboni Initiator 1.1"
           ASSET="apk-distribution/UMBONI-INITIATOR.apk"
           SHA_ASSET="apk-distribution/UMBONI-INITIATOR.apk.sha256"
           SHA="${{ steps.validate.outputs.init_sha }}"
           SIZE_HUMAN="${{ steps.validate.outputs.init_size_human }}"
           SIZE_BYTES="${{ steps.validate.outputs.init_size_bytes }}"
-          NOTES=$(printf '# UMBONI INITIATOR 1.0\n\nIndependent Android APK installation for **UMBONI Initiator** (`versionName 1.0`).\n\n- **Package ID:** `com.umboni.initiator`\n- **Launcher Label:** `UMBONI Initiator`\n- **Default Dashboard Role:** `INITIATOR` (equal rights; gender-neutral)\n- **Asset:** `UMBONI-INITIATOR.apk`\n- **Size:** %s (%s bytes — under 25 MB)\n- **SHA-256:** `%s`\n- **Direct Download:** https://github.com/%s/releases/download/%s/UMBONI-INITIATOR.apk\n\n## Included Features (Shared Full Two-Way Codebase)\n- Equal rights to initiate, receive, accept, decline, leave pending, or withdraw advances\n- Gender-neutral roles (both Initiator and Receiver have full two-way capabilities)\n- Indefinite relationship calendar with filters and daily activity logging\n- Owner-only private notes isolated from partner view and reports\n- 4 pairing methods (QR code, Wi-Fi Direct, Hotspot, Bluetooth Low Energy)\n- Offline-first Room database queue with Firebase Firestore sync & Google Sign-In\n- Word (`.docx`) and Excel (`.xlsx`) report generation and export\n- Customizable themes, color palettes, dark/light mode, and discreet notifications\n- Optional PIN and biometric app lock\n- Side-by-side installable with `UMBONI-RECEIVER.apk` on the same device\n' "$SIZE_HUMAN" "$SIZE_BYTES" "$SHA" "$GITHUB_REPOSITORY" "$TAG")
+          NOTES=$(printf '# Umboni Initiator 1.1\n\nIndependent Android APK installation for **UMBONI Initiator** (`versionName 1.1`, `versionCode 2`).\n\n- **Package ID:** `com.umboni.initiator`\n- **Launcher Label:** `UMBONI Initiator`\n- **Default Dashboard Role:** `INITIATOR` (equal rights; gender-neutral)\n- **Asset:** `UMBONI-INITIATOR.apk`\n- **Size:** %s (%s bytes — under 25 MB)\n- **SHA-256:** `%s`\n- **Direct Download:** https://github.com/%s/releases/download/%s/UMBONI-INITIATOR.apk\n\n## Changes in 1.1\n- Optimized APK size to under 25 MB (removed 84 MB `material-icons-extended`, replaced with exact 31-icon vector subset, compressed drawables, replaced Coil with native Compose `Image`)\n- Distinct `applicationId`, launcher label, and default dashboard role per APK\n- Full shared two-way UMBONI features: equal rights to initiate/receive/accept/decline/pending/withdraw, indefinite calendar, owner-only private notes, 4 pairing methods (QR/Wi-Fi Direct/Hotspot/BLE), offline Room queue + Firestore sync, Word `.docx` & Excel `.xlsx` reports, customizable themes, discreet notifications, PIN/biometric lock\n' "$SIZE_HUMAN" "$SIZE_BYTES" "$SHA" "$GITHUB_REPOSITORY" "$TAG")
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$ASSET" "$SHA_ASSET" --clobber
@@ -94,19 +94,19 @@ jobs:
               --latest=false
           fi
 
-      - name: Publish UMBONI RECEIVER 1.0 release
+      - name: Publish Umboni Receiver 1.1 release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="umboni-receiver-v1.0"
-          TITLE="UMBONI RECEIVER 1.0"
+          TAG="umboni-receiver-v1.1"
+          TITLE="Umboni Receiver 1.1"
           ASSET="apk-distribution/UMBONI-RECEIVER.apk"
           SHA_ASSET="apk-distribution/UMBONI-RECEIVER.apk.sha256"
           SHA="${{ steps.validate.outputs.recv_sha }}"
           SIZE_HUMAN="${{ steps.validate.outputs.recv_size_human }}"
           SIZE_BYTES="${{ steps.validate.outputs.recv_size_bytes }}"
-          NOTES=$(printf '# UMBONI RECEIVER 1.0\n\nIndependent Android APK installation for **UMBONI Receiver** (`versionName 1.0`).\n\n- **Package ID:** `com.umboni.receiver`\n- **Launcher Label:** `UMBONI Receiver`\n- **Default Dashboard Role:** `RECEIVER` (equal rights; gender-neutral)\n- **Asset:** `UMBONI-RECEIVER.apk`\n- **Size:** %s (%s bytes — under 25 MB)\n- **SHA-256:** `%s`\n- **Direct Download:** https://github.com/%s/releases/download/%s/UMBONI-RECEIVER.apk\n\n## Included Features (Shared Full Two-Way Codebase)\n- Equal rights to receive, accept, decline, leave pending, withdraw, and initiate advances\n- Gender-neutral roles (both Receiver and Initiator have full two-way capabilities)\n- Indefinite relationship calendar with filters and daily activity logging\n- Owner-only private notes isolated from partner view and reports\n- 4 pairing methods (QR code, Wi-Fi Direct, Hotspot, Bluetooth Low Energy)\n- Offline-first Room database queue with Firebase Firestore sync & Google Sign-In\n- Word (`.docx`) and Excel (`.xlsx`) report generation and export\n- Customizable themes, color palettes, dark/light mode, and discreet notifications\n- Optional PIN and biometric app lock\n- Side-by-side installable with `UMBONI-INITIATOR.apk` on the same device\n' "$SIZE_HUMAN" "$SIZE_BYTES" "$SHA" "$GITHUB_REPOSITORY" "$TAG")
+          NOTES=$(printf '# Umboni Receiver 1.1\n\nIndependent Android APK installation for **UMBONI Receiver** (`versionName 1.1`, `versionCode 2`).\n\n- **Package ID:** `com.umboni.receiver`\n- **Launcher Label:** `UMBONI Receiver`\n- **Default Dashboard Role:** `RECEIVER` (equal rights; gender-neutral)\n- **Asset:** `UMBONI-RECEIVER.apk`\n- **Size:** %s (%s bytes — under 25 MB)\n- **SHA-256:** `%s`\n- **Direct Download:** https://github.com/%s/releases/download/%s/UMBONI-RECEIVER.apk\n\n## Changes in 1.1\n- Optimized APK size to under 25 MB (removed 84 MB `material-icons-extended`, replaced with exact 31-icon vector subset, compressed drawables, replaced Coil with native Compose `Image`)\n- Distinct `applicationId`, launcher label, and default dashboard role per APK\n- Full shared two-way UMBONI features: equal rights to receive/accept/decline/pending/withdraw/initiate, indefinite calendar, owner-only private notes, 4 pairing methods (QR/Wi-Fi Direct/Hotspot/BLE), offline Room queue + Firestore sync, Word `.docx` & Excel `.xlsx` reports, customizable themes, discreet notifications, PIN/biometric lock\n' "$SIZE_HUMAN" "$SIZE_BYTES" "$SHA" "$GITHUB_REPOSITORY" "$TAG")
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$ASSET" "$SHA_ASSET" --clobber
@@ -122,17 +122,17 @@ jobs:
       - name: Write job summary
         run: |
           {
-            echo "## UMBONI 1.0 Dual Releases Published"
+            echo "## UMBONI 1.1 Dual Releases Published"
             echo ""
-            echo "### 1. UMBONI INITIATOR 1.0 (\`com.umboni.initiator\`)"
-            echo "- **Release Page:** https://github.com/${GITHUB_REPOSITORY}/releases/tag/umboni-initiator-v1.0"
-            echo "- **Direct APK Download:** https://github.com/${GITHUB_REPOSITORY}/releases/download/umboni-initiator-v1.0/UMBONI-INITIATOR.apk"
+            echo "### 1. Umboni Initiator 1.1 (\`com.umboni.initiator\`)"
+            echo "- **Release Page:** https://github.com/${GITHUB_REPOSITORY}/releases/tag/umboni-initiator-v1.1"
+            echo "- **Direct APK Download:** https://github.com/${GITHUB_REPOSITORY}/releases/download/umboni-initiator-v1.1/UMBONI-INITIATOR.apk"
             echo "- **Size:** ${{ steps.validate.outputs.init_size_human }} (${{ steps.validate.outputs.init_size_bytes }} bytes)"
             echo "- **SHA-256:** \`${{ steps.validate.outputs.init_sha }}\`"
             echo ""
-            echo "### 2. UMBONI RECEIVER 1.0 (\`com.umboni.receiver\`)"
-            echo "- **Release Page:** https://github.com/${GITHUB_REPOSITORY}/releases/tag/umboni-receiver-v1.0"
-            echo "- **Direct APK Download:** https://github.com/${GITHUB_REPOSITORY}/releases/download/umboni-receiver-v1.0/UMBONI-RECEIVER.apk"
+            echo "### 2. Umboni Receiver 1.1 (\`com.umboni.receiver\`)"
+            echo "- **Release Page:** https://github.com/${GITHUB_REPOSITORY}/releases/tag/umboni-receiver-v1.1"
+            echo "- **Direct APK Download:** https://github.com/${GITHUB_REPOSITORY}/releases/download/umboni-receiver-v1.1/UMBONI-RECEIVER.apk"
             echo "- **Size:** ${{ steps.validate.outputs.recv_size_human }} (${{ steps.validate.outputs.recv_size_bytes }} bytes)"
             echo "- **SHA-256:** \`${{ steps.validate.outputs.recv_sha }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
