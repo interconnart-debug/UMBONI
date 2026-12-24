@@ -63,13 +63,14 @@ jobs:
         run: |
           set -euo pipefail
           BASE_TAG="${GITHUB_REF_NAME}"
+          VER="${BASE_TAG#v}"
           TAG="${BASE_TAG}-initiator"
           SHA=$(awk '{print $1}' release-assets/UMBONI-INITIATOR.apk.sha256)
-          NOTES=$(printf 'Signed release APK for **UMBONI Initiator** (`%s`).\n\n- **Package ID:** `com.umboni.initiator`\n- **Launcher Label:** `UMBONI Initiator`\n- **Default Dashboard Role:** `INITIATOR`\n- **SHA-256:** `%s`\n' "$BASE_TAG" "$SHA")
+          NOTES=$(printf 'Signed release APK for **UMBONI INITIATOR %s** (`com.umboni.initiator`).\n\n- **Launcher Label:** `UMBONI Initiator`\n- **Default Dashboard Role:** `INITIATOR` (equal rights; gender-neutral)\n- **SHA-256:** `%s`\n' "$VER" "$SHA")
           gh release create "$TAG" \
             release-assets/UMBONI-INITIATOR.apk \
             release-assets/UMBONI-INITIATOR.apk.sha256 \
-            --title "UMBONI INITIATOR ${BASE_TAG}" \
+            --title "UMBONI INITIATOR ${VER}" \
             --notes "$NOTES" \
             --target "$GITHUB_SHA" \
             --latest=false
@@ -81,13 +82,14 @@ jobs:
         run: |
           set -euo pipefail
           BASE_TAG="${GITHUB_REF_NAME}"
+          VER="${BASE_TAG#v}"
           TAG="${BASE_TAG}-receiver"
           SHA=$(awk '{print $1}' release-assets/UMBONI-RECEIVER.apk.sha256)
-          NOTES=$(printf 'Signed release APK for **UMBONI Receiver** (`%s`).\n\n- **Package ID:** `com.umboni.receiver`\n- **Launcher Label:** `UMBONI Receiver`\n- **Default Dashboard Role:** `RECEIVER`\n- **SHA-256:** `%s`\n' "$BASE_TAG" "$SHA")
+          NOTES=$(printf 'Signed release APK for **UMBONI RECEIVER %s** (`com.umboni.receiver`).\n\n- **Launcher Label:** `UMBONI Receiver`\n- **Default Dashboard Role:** `RECEIVER` (equal rights; gender-neutral)\n- **SHA-256:** `%s`\n' "$VER" "$SHA")
           gh release create "$TAG" \
             release-assets/UMBONI-RECEIVER.apk \
             release-assets/UMBONI-RECEIVER.apk.sha256 \
-            --title "UMBONI RECEIVER ${BASE_TAG}" \
+            --title "UMBONI RECEIVER ${VER}" \
             --notes "$NOTES" \
             --target "$GITHUB_SHA" \
             --latest=false
