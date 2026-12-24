@@ -55,7 +55,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
-import coil.compose.AsyncImage
+import androidx.compose.foundation.Image
 import com.example.R
 
 @Composable
@@ -79,9 +79,7 @@ fun AuthScreen(
         )
     }
 
-    val previewPainter = if (LocalInspectionMode.current) {
-        painterResource(R.drawable.img_auth_hero)
-    } else null
+    val heroPainter = painterResource(R.drawable.img_auth_hero)
 
     Box(
         modifier = Modifier
@@ -116,11 +114,9 @@ fun AuthScreen(
                     color = MaterialTheme.colorScheme.surface,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    AsyncImage(
-                        model = R.drawable.img_auth_hero,
+                    Image(
+                        painter = heroPainter,
                         contentDescription = "Interlocking botanical branches and balanced rings representing mutual respect",
-                        placeholder = previewPainter,
-                        error = previewPainter,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxWidth()

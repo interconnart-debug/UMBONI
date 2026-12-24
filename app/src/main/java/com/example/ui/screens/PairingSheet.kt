@@ -59,7 +59,7 @@ import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
+import androidx.compose.foundation.Image
 import com.example.R
 import com.example.data.model.ConnectionMethod
 import com.example.data.model.PairInviteDoc
@@ -108,9 +108,7 @@ fun PairingScreen(
         if (grants.values.all { it }) onStartWifiDirect()
     }
 
-    val previewPainter = if (LocalInspectionMode.current) {
-        painterResource(R.drawable.img_pairing_banner)
-    } else null
+    val bannerPainter = painterResource(R.drawable.img_pairing_banner)
 
     Surface(
         color = MaterialTheme.colorScheme.background,
@@ -141,11 +139,9 @@ fun PairingScreen(
                         shape = RoundedCornerShape(22.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        AsyncImage(
-                            model = R.drawable.img_pairing_banner,
+                        Image(
+                            painter = bannerPainter,
                             contentDescription = "Two equal nodes paired by encrypted golden lines",
-                            placeholder = previewPainter,
-                            error = previewPainter,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxWidth()
