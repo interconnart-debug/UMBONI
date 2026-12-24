@@ -1,5 +1,7 @@
 package com.example.ui.auth
 
+import com.example.ui.components.UmboniIcons
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.background
@@ -22,9 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Balance
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -148,12 +148,12 @@ fun AuthScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     AuthPillarRow(
-                        icon = Icons.Outlined.Balance,
+                        icon = UmboniIcons.OutlinedBalance,
                         title = "Equal, gender-neutral rights",
                         subtitle = "Either partner can initiate, receive, accept, decline, leave pending, or withdraw at any time."
                     )
                     AuthPillarRow(
-                        icon = Icons.Outlined.Sync,
+                        icon = UmboniIcons.OutlinedSync,
                         title = "Two-way local & remote sync",
                         subtitle = "One shared record ID prevents double counting. Works offline and syncs automatically."
                     )

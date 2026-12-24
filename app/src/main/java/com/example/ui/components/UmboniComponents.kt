@@ -19,19 +19,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CloudDone
-import androidx.compose.material.icons.outlined.CloudOff
-import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Spa
-import androidx.compose.material.icons.outlined.Sync
-import androidx.compose.material.icons.outlined.VerifiedUser
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.FilterVintage
-import androidx.compose.material.icons.rounded.Park
-import androidx.compose.material.icons.rounded.SelfImprovement
-import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -91,11 +80,11 @@ fun dailyActivityColor(type: DailyActivityType): Color = when (type) {
 }
 
 fun avatarIconForIndex(index: Int): ImageVector = when (index.mod(6)) {
-    0 -> Icons.Rounded.Park
-    1 -> Icons.Rounded.FilterVintage
-    2 -> Icons.Rounded.WbSunny
-    3 -> Icons.Rounded.SelfImprovement
-    4 -> Icons.Rounded.AutoAwesome
+    0 -> UmboniIcons.RoundedPark
+    1 -> UmboniIcons.RoundedFilterVintage
+    2 -> UmboniIcons.RoundedWbSunny
+    3 -> UmboniIcons.RoundedSelfImprovement
+    4 -> UmboniIcons.RoundedAutoAwesome
     else -> Icons.Rounded.FavoriteBorder
 }
 
@@ -175,11 +164,11 @@ fun SyncStatusPill(
     isSyncing: Boolean
 ) {
     val (icon, text, color) = when {
-        isSyncing -> Triple(Icons.Outlined.Sync, "Syncing…", MaterialTheme.colorScheme.primary)
-        !isOnline && pendingCount > 0 -> Triple(Icons.Outlined.CloudOff, "$pendingCount queued", StatusWithdrawnOrange)
-        !isOnline -> Triple(Icons.Outlined.CloudOff, "Offline", StatusNoAdvanceGrey)
-        pendingCount > 0 -> Triple(Icons.Outlined.Sync, "$pendingCount pending", StatusPendingYellow)
-        else -> Triple(Icons.Outlined.CloudDone, "Synced", StatusAcceptedGreen)
+        isSyncing -> Triple(UmboniIcons.OutlinedSync, "Syncing…", MaterialTheme.colorScheme.primary)
+        !isOnline && pendingCount > 0 -> Triple(UmboniIcons.OutlinedCloudOff, "$pendingCount queued", StatusWithdrawnOrange)
+        !isOnline -> Triple(UmboniIcons.OutlinedCloudOff, "Offline", StatusNoAdvanceGrey)
+        pendingCount > 0 -> Triple(UmboniIcons.OutlinedSync, "$pendingCount pending", StatusPendingYellow)
+        else -> Triple(UmboniIcons.OutlinedCloudDone, "Synced", StatusAcceptedGreen)
     }
     Surface(
         shape = RoundedCornerShape(50),
@@ -217,7 +206,7 @@ fun ConsentBanner(modifier: Modifier = Modifier) {
             verticalAlignment = Alignment.Top
         ) {
             Icon(
-                imageVector = Icons.Outlined.VerifiedUser,
+                imageVector = UmboniIcons.OutlinedVerifiedUser,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier
@@ -300,7 +289,7 @@ fun EmptyHintCard(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Spa,
+                    imageVector = UmboniIcons.OutlinedSpa,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(24.dp)
@@ -409,7 +398,7 @@ fun PinLockOverlay(
                         .fillMaxWidth()
                         .height(52.dp)
                 ) {
-                    Icon(Icons.Outlined.Fingerprint, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Icon(UmboniIcons.OutlinedFingerprint, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Use Biometric")
                 }

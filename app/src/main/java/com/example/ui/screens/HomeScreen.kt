@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.components.UmboniIcons
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -20,15 +22,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
-import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.EditCalendar
-import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Schedule
-import androidx.compose.material.icons.outlined.Sync
-import androidx.compose.material.icons.outlined.Undo
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -204,7 +200,7 @@ fun HomeScreen(
                                     .testTag("home_initiate_advance_btn")
                             ) {
                                 Icon(
-                                    Icons.Outlined.AddCircleOutline,
+                                    UmboniIcons.OutlinedAddCircleOutline,
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -227,7 +223,7 @@ fun HomeScreen(
                                     .testTag("home_log_activity_btn")
                             ) {
                                 Icon(
-                                    Icons.Outlined.EditCalendar,
+                                    UmboniIcons.OutlinedEditCalendar,
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -275,7 +271,7 @@ fun HomeScreen(
                             onClick = onOpenPairing,
                             modifier = Modifier.testTag("home_pair_partner_btn")
                         ) {
-                            Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(UmboniIcons.OutlinedLink, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Pair")
                         }
@@ -376,7 +372,7 @@ fun HomeScreen(
                     onClick = onSyncNow,
                     modifier = Modifier.testTag("home_sync_now_btn")
                 ) {
-                    Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(UmboniIcons.OutlinedSync, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Sync")
                 }
@@ -572,7 +568,7 @@ private fun IncomingAdvanceCard(
                 onClick = onLeavePending,
                 modifier = Modifier.align(Alignment.End)
             ) {
-                Icon(Icons.Outlined.Schedule, contentDescription = null, modifier = Modifier.size(15.dp))
+                Icon(UmboniIcons.OutlinedSchedule, contentDescription = null, modifier = Modifier.size(15.dp))
                 Spacer(modifier = Modifier.width(4.dp))
                 Text("Leave pending for later")
             }
@@ -644,7 +640,7 @@ private fun OutgoingAdvanceCard(
                     .height(48.dp)
                     .testTag("withdraw_advance_btn")
             ) {
-                Icon(Icons.Outlined.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(UmboniIcons.OutlinedUndo, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(if (st == AdvanceStatus.ACCEPTED) "Withdraw consent" else "Withdraw")
             }

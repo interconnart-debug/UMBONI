@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.components.UmboniIcons
+
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -22,14 +24,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.Bluetooth
-import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.QrCode2
-import androidx.compose.material.icons.outlined.Router
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -210,10 +207,10 @@ fun PairingScreen(
                 item {
                     SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                         val tabs = listOf(
-                            Icons.Outlined.QrCode2 to "QR",
-                            Icons.Outlined.Wifi to "Wi-Fi",
-                            Icons.Outlined.Bluetooth to "BLE",
-                            Icons.Outlined.Router to "Hotspot"
+                            UmboniIcons.OutlinedQrCode2 to "QR",
+                            UmboniIcons.OutlinedWifi to "Wi-Fi",
+                            UmboniIcons.OutlinedBluetooth to "BLE",
+                            UmboniIcons.OutlinedRouter to "Hotspot"
                         )
                         tabs.forEachIndexed { idx, (icon, label) ->
                             SegmentedButton(
@@ -277,7 +274,7 @@ fun PairingScreen(
                                                 onClick = { onCancelInvite(activeCode) },
                                                 modifier = Modifier.height(48.dp)
                                             ) {
-                                                Icon(Icons.Outlined.Cancel, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Icon(UmboniIcons.OutlinedCancel, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(modifier = Modifier.width(6.dp))
                                                 Text("Cancel")
                                             }
@@ -290,7 +287,7 @@ fun PairingScreen(
                                                 .height(50.dp)
                                                 .testTag("generate_invite_btn")
                                         ) {
-                                            Icon(Icons.Outlined.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Icon(UmboniIcons.OutlinedQrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text("Generate QR & Code")
                                         }

@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.components.UmboniIcons
+
 import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -25,14 +27,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Logout
-import androidx.compose.material.icons.outlined.Devices
-import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -208,7 +205,7 @@ fun SettingsScreen(
 
         // 2. Pairing & Devices
         item {
-            SettingsCard(icon = Icons.Outlined.Link, title = "Pairing & Connection") {
+            SettingsCard(icon = UmboniIcons.OutlinedLink, title = "Pairing & Connection") {
                 Text(
                     state.activePair?.let {
                         "Paired with ${state.partnerName} (${it.status})"
@@ -234,7 +231,7 @@ fun SettingsScreen(
                         onClick = onSyncNow,
                         modifier = Modifier.height(48.dp)
                     ) {
-                        Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(UmboniIcons.OutlinedSync, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Sync")
                     }
@@ -244,7 +241,7 @@ fun SettingsScreen(
 
         // 3. Theme & Personalization
         item {
-            SettingsCard(icon = Icons.Outlined.Palette, title = "Theme & Personalisation") {
+            SettingsCard(icon = UmboniIcons.OutlinedPalette, title = "Theme & Personalisation") {
                 Text("Preset style", style = MaterialTheme.typography.labelMedium)
                 Row(
                     modifier = Modifier
@@ -407,7 +404,7 @@ fun SettingsScreen(
 
         // 6. Dual-APK Info
         item {
-            SettingsCard(icon = Icons.Outlined.Devices, title = "Installation Info") {
+            SettingsCard(icon = UmboniIcons.OutlinedDevices, title = "Installation Info") {
                 Text(
                     "Package ID: ${context.packageName}\nActive View: ${state.rolePreference.label} (equal rights)\nCompanion builds: UMBONI-INITIATOR.apk (com.umboni.initiator) & UMBONI-RECEIVER.apk (com.umboni.receiver) are configured in GitHub Actions so both packages can coexist independently on one device.",
                     style = MaterialTheme.typography.bodySmall,
@@ -425,7 +422,7 @@ fun SettingsScreen(
                     .height(52.dp)
                     .testTag("sign_out_button")
             ) {
-                Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(UmboniIcons.AutoMirroredOutlinedLogout, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(stringResource(R.string.sign_out))
             }

@@ -1,5 +1,7 @@
 package com.example
 
+import com.example.ui.components.UmboniIcons
+
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -17,13 +19,8 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircle
-import androidx.compose.material.icons.filled.Assessment
-import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.outlined.AddCircleOutline
-import androidx.compose.material.icons.outlined.Assessment
-import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
@@ -191,9 +188,9 @@ private fun UmboniAuthenticatedApp(
     val navItems = remember {
         listOf(
             NavItemSpec(UmboniTab.HOME, Icons.Filled.Home, Icons.Outlined.Home),
-            NavItemSpec(UmboniTab.CALENDAR, Icons.Filled.CalendarMonth, Icons.Outlined.CalendarMonth),
-            NavItemSpec(UmboniTab.RECORD, Icons.Filled.AddCircle, Icons.Outlined.AddCircleOutline),
-            NavItemSpec(UmboniTab.REPORTS, Icons.Filled.Assessment, Icons.Outlined.Assessment),
+            NavItemSpec(UmboniTab.CALENDAR, UmboniIcons.FilledCalendarMonth, UmboniIcons.OutlinedCalendarMonth),
+            NavItemSpec(UmboniTab.RECORD, Icons.Filled.AddCircle, UmboniIcons.OutlinedAddCircleOutline),
+            NavItemSpec(UmboniTab.REPORTS, UmboniIcons.FilledAssessment, UmboniIcons.OutlinedAssessment),
             NavItemSpec(UmboniTab.SETTINGS, Icons.Filled.Settings, Icons.Outlined.Settings)
         )
     }

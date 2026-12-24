@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.components.UmboniIcons
+
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,9 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -260,7 +260,7 @@ fun ReportsScreen(
                             .height(50.dp)
                             .testTag("export_docx_btn")
                     ) {
-                        Icon(Icons.Outlined.Description, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(UmboniIcons.OutlinedDescription, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(stringResource(R.string.export_word), maxLines = 1)
                     }
@@ -271,7 +271,7 @@ fun ReportsScreen(
                             .height(50.dp)
                             .testTag("export_xlsx_btn")
                     ) {
-                        Icon(Icons.Outlined.TableChart, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(UmboniIcons.OutlinedTableChart, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(stringResource(R.string.export_excel), maxLines = 1)
                     }
