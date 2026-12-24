@@ -3,6 +3,7 @@ package com.example.ui
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.connectivity.ConnectivityStatus
 import com.example.data.connectivity.NearbyPeer
 import com.example.data.connectivity.PairingManager
@@ -108,7 +109,12 @@ class UmboniViewModel(
 ) : ViewModel() {
 
     private val _profile = MutableStateFlow(
-        UserProfile(docId = currentUserId, userId = currentUserId, displayName = initialDisplayName.ifBlank { "Partner" })
+        UserProfile(
+            docId = currentUserId,
+            userId = currentUserId,
+            displayName = initialDisplayName.ifBlank { "Partner" },
+            rolePreference = RolePreference.safeParse(BuildConfig.DEFAULT_ROLE).name
+        )
     )
     private val _privateNotesMap = MutableStateFlow<Map<String, String>>(emptyMap())
     private val _myInvites = MutableStateFlow<List<PairInviteDoc>>(emptyList())

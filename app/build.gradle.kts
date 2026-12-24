@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import groovy.json.JsonSlurper
 
 plugins {
   alias(libs.plugins.android.application)
@@ -12,14 +13,74 @@ android {
   namespace = "com.example"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
 
+  val umboniVariant = (project.findProperty("umboniVariant") as String?)?.lowercase()
+  val resolvedAppId = when (umboniVariant) {
+    "initiator" -> "com.umboni.initiator"
+    "receiver" -> "com.umboni.receiver"
+    else -> "com.aistudio.umboni.kvrxqp"
+  }
+  val gsFile = file("google-services.json")
+  val hasMatchingGsClient = gsFile.exists() && gsFile.readText().contains("\"$resolvedAppId\"")
+
   defaultConfig {
-    applicationId = "com.aistudio.umboni.kvrxqp"
+    applicationId = resolvedAppId
+    manifestPlaceholders["appLabel"] = when (umboniVariant) {
+      "initiator" -> "UMBONI Initiator"
+      "receiver" -> "UMBONI Receiver"
+      else -> "UMBONI"
+    }
+    buildConfigField(
+      "String",
+      "DEFAULT_ROLE",
+      when (umboniVariant) {
+        "receiver" -> "\"RECEIVER\""
+        else -> "\"INITIATOR\""
+      }
+    )
+    if (umboniVariant in listOf("initiator", "receiver") && gsFile.exists() && !hasMatchingGsClient) {
+      @Suppress("UNCHECKED_CAST")
+      val gs = JsonSlurper().parse(gsFile) as Map<String, Any>
+      val projectInfo = gs["project_info"] as Map<String, Any>
+      val clients = gs["client"] as List<Map<String, Any>>
+      val baseClient = clients.firstOrNull {
+        val ci = it["client_info"] as Map<String, Any>
+        val aci = ci["android_client_info"] as Map<String, Any>
+        aci["package_name"] == "com.aistudio.umboni.kvrxqp"
+      } ?: clients.first()
+      val clientInfo = baseClient["client_info"] as Map<String, Any>
+      val apiKeys = baseClient["api_key"] as List<Map<String, Any>>
+      val oauthClients = (baseClient["oauth_client"] as? List<Map<String, Any>>).orEmpty()
+      val webClientId = oauthClients.firstOrNull { (it["client_type"] as Number).toInt() == 3 }?.get("client_id")?.toString().orEmpty()
+      val apiKey = apiKeys.first()["current_key"].toString()
+      val appId = clientInfo["mobilesdk_app_id"].toString()
+      val projectId = projectInfo["project_id"].toString()
+      val senderId = projectInfo["project_number"].toString()
+      val storageBucket = projectInfo["storage_bucket"].toString()
+
+      resValue("string", "google_app_id", appId)
+      resValue("string", "google_api_key", apiKey)
+      resValue("string", "google_crash_reporting_api_key", apiKey)
+      resValue("string", "project_id", projectId)
+      resValue("string", "gcm_defaultSenderId", senderId)
+      resValue("string", "google_storage_bucket", storageBucket)
+      if (webClientId.isNotEmpty()) {
+        resValue("string", "default_web_client_id", webClientId)
+      }
+    }
     minSdk = 24
     targetSdk = 37
     versionCode = 1
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+  }
+
+  if (umboniVariant in listOf("initiator", "receiver") && gsFile.exists() && !hasMatchingGsClient) {
+    tasks.configureEach {
+      if (name.endsWith("GoogleServices")) {
+        enabled = false
+      }
+    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -62,6 +123,7 @@ android {
   buildFeatures {
     compose = true
     buildConfig = true
+    resValues = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   dependenciesInfo {

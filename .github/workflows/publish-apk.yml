@@ -1,4 +1,4 @@
-name: Publish Debug APK Release
+name: Publish UMBONI Initiator & Receiver Releases
 
 on:
   push:
@@ -6,79 +6,127 @@ on:
       - main
       - master
     paths:
-      - "apk-distribution/app-debug.apk"
+      - "apk-distribution/UMBONI-INITIATOR.apk"
+      - "apk-distribution/UMBONI-INITIATOR.apk.sha256"
+      - "apk-distribution/UMBONI-RECEIVER.apk"
+      - "apk-distribution/UMBONI-RECEIVER.apk.sha256"
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  publish-apk:
+  publish-dual-releases:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Validate precompiled APK and checksum
+      - name: Validate precompiled APKs and checksums
         id: validate
         run: |
           set -euo pipefail
-          APK_PATH="apk-distribution/app-debug.apk"
-          SHA_PATH="apk-distribution/app-debug.apk.sha256"
 
-          if [ ! -f "$APK_PATH" ] || [ ! -s "$APK_PATH" ]; then
-            echo "::error::Missing or empty APK at $APK_PATH"
+          validate_apk() {
+            local file="$1"
+            local sha_file="${file}.sha256"
+            local prefix="$2"
+
+            if [ ! -f "apk-distribution/$file" ] || [ ! -s "apk-distribution/$file" ]; then
+              echo "::error::Missing or empty APK at apk-distribution/$file"
+              exit 1
+            fi
+
+            if [ ! -f "apk-distribution/$sha_file" ] || [ ! -s "apk-distribution/$sha_file" ]; then
+              echo "::error::Missing or empty checksum file at apk-distribution/$sha_file"
+              exit 1
+            fi
+
+            (cd apk-distribution && sha256sum -c "$sha_file")
+            unzip -tq "apk-distribution/$file"
+
+            local sha size_bytes size_human
+            sha=$(sha256sum "apk-distribution/$file" | awk '{print $1}')
+            size_bytes=$(stat -c%s "apk-distribution/$file")
+            size_human=$(du -h "apk-distribution/$file" | awk '{print $1}')
+
+            echo "${prefix}_sha=${sha}" >> "$GITHUB_OUTPUT"
+            echo "${prefix}_size_bytes=${size_bytes}" >> "$GITHUB_OUTPUT"
+            echo "${prefix}_size_human=${size_human}" >> "$GITHUB_OUTPUT"
+          }
+
+          validate_apk "UMBONI-INITIATOR.apk" "init"
+          validate_apk "UMBONI-RECEIVER.apk" "recv"
+
+          if [ "$(sha256sum apk-distribution/UMBONI-INITIATOR.apk | awk '{print $1}')" = "$(sha256sum apk-distribution/UMBONI-RECEIVER.apk | awk '{print $1}')" ]; then
+            echo "::error::UMBONI-INITIATOR.apk and UMBONI-RECEIVER.apk have identical checksums"
             exit 1
           fi
 
-          if [ ! -f "$SHA_PATH" ] || [ ! -s "$SHA_PATH" ]; then
-            echo "::error::Missing or empty checksum file at $SHA_PATH"
-            exit 1
-          fi
-
-          (cd apk-distribution && sha256sum -c app-debug.apk.sha256)
-          unzip -tq "$APK_PATH"
-
-          ACTUAL_SHA=$(sha256sum "$APK_PATH" | awk '{print $1}')
-          APK_SIZE_BYTES=$(stat -c%s "$APK_PATH")
-          APK_SIZE_HUMAN=$(du -h "$APK_PATH" | awk '{print $1}')
-          RELEASE_TAG="debug-apk-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
-
-          echo "sha256=${ACTUAL_SHA}" >> "$GITHUB_OUTPUT"
-          echo "size_bytes=${APK_SIZE_BYTES}" >> "$GITHUB_OUTPUT"
-          echo "size_human=${APK_SIZE_HUMAN}" >> "$GITHUB_OUTPUT"
-          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
-
-      - name: Publish GitHub Release
-        id: release
+      - name: Publish UMBONI INITIATOR release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="${{ steps.validate.outputs.release_tag }}"
-          SHA="${{ steps.validate.outputs.sha256 }}"
-          SIZE_HUMAN="${{ steps.validate.outputs.size_human }}"
-          SIZE_BYTES="${{ steps.validate.outputs.size_bytes }}"
-          NOTES=$(printf 'Automated release of precompiled debug APK built inside Google AI Studio.\n\n- **Asset:** `app-debug.apk`\n- **Size:** %s (%s bytes)\n- **SHA-256:** `%s`\n' "$SIZE_HUMAN" "$SIZE_BYTES" "$SHA")
+          TAG="umboni-initiator"
+          TITLE="UMBONI INITIATOR"
+          ASSET="apk-distribution/UMBONI-INITIATOR.apk"
+          SHA_ASSET="apk-distribution/UMBONI-INITIATOR.apk.sha256"
+          SHA="${{ steps.validate.outputs.init_sha }}"
+          SIZE_HUMAN="${{ steps.validate.outputs.init_size_human }}"
+          SIZE_BYTES="${{ steps.validate.outputs.init_size_bytes }}"
+          NOTES=$(printf 'Independent Android APK installation for **UMBONI Initiator**.\n\n- **Package ID:** `com.umboni.initiator`\n- **Launcher Label:** `UMBONI Initiator`\n- **Default Dashboard Role:** `INITIATOR` (equal rights; full two-way communication)\n- **Asset:** `UMBONI-INITIATOR.apk`\n- **Size:** %s (%s bytes)\n- **SHA-256:** `%s`\n- **Direct Download:** https://github.com/%s/releases/download/%s/UMBONI-INITIATOR.apk\n\nCan be installed alongside `UMBONI-RECEIVER.apk` on the same device.\n' "$SIZE_HUMAN" "$SIZE_BYTES" "$SHA" "$GITHUB_REPOSITORY" "$TAG")
 
-          gh release create "$TAG" "apk-distribution/app-debug.apk#app-debug.apk" \
-            --title "Debug APK (${TAG})" \
-            --notes "$NOTES" \
-            --latest
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ASSET" "$SHA_ASSET" --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest=false
+          else
+            gh release create "$TAG" "$ASSET" "$SHA_ASSET" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --target "$GITHUB_SHA" \
+              --latest=false
+          fi
 
-          RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
-          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/app-debug.apk"
-          echo "release_url=${RELEASE_URL}" >> "$GITHUB_OUTPUT"
-          echo "download_url=${DOWNLOAD_URL}" >> "$GITHUB_OUTPUT"
+      - name: Publish UMBONI RECEIVER release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="umboni-receiver"
+          TITLE="UMBONI RECEIVER"
+          ASSET="apk-distribution/UMBONI-RECEIVER.apk"
+          SHA_ASSET="apk-distribution/UMBONI-RECEIVER.apk.sha256"
+          SHA="${{ steps.validate.outputs.recv_sha }}"
+          SIZE_HUMAN="${{ steps.validate.outputs.recv_size_human }}"
+          SIZE_BYTES="${{ steps.validate.outputs.recv_size_bytes }}"
+          NOTES=$(printf 'Independent Android APK installation for **UMBONI Receiver**.\n\n- **Package ID:** `com.umboni.receiver`\n- **Launcher Label:** `UMBONI Receiver`\n- **Default Dashboard Role:** `RECEIVER` (equal rights; full two-way communication)\n- **Asset:** `UMBONI-RECEIVER.apk`\n- **Size:** %s (%s bytes)\n- **SHA-256:** `%s`\n- **Direct Download:** https://github.com/%s/releases/download/%s/UMBONI-RECEIVER.apk\n\nCan be installed alongside `UMBONI-INITIATOR.apk` on the same device.\n' "$SIZE_HUMAN" "$SIZE_BYTES" "$SHA" "$GITHUB_REPOSITORY" "$TAG")
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ASSET" "$SHA_ASSET" --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest=false
+          else
+            gh release create "$TAG" "$ASSET" "$SHA_ASSET" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --target "$GITHUB_SHA" \
+              --latest=false
+          fi
 
       - name: Write job summary
         run: |
           {
-            echo "## Debug APK Published"
+            echo "## Separate UMBONI Releases Published"
             echo ""
-            echo "- **Release Tag:** \`${{ steps.validate.outputs.release_tag }}\`"
-            echo "- **APK Size:** ${{ steps.validate.outputs.size_human }} (${{ steps.validate.outputs.size_bytes }} bytes)"
-            echo "- **SHA-256:** \`${{ steps.validate.outputs.sha256 }}\`"
-            echo "- **Release Page:** ${{ steps.release.outputs.release_url }}"
-            echo "- **Direct Latest Download:** ${{ steps.release.outputs.download_url }}"
+            echo "### 1. UMBONI INITIATOR (\`com.umboni.initiator\`)"
+            echo "- **Release Page:** https://github.com/${GITHUB_REPOSITORY}/releases/tag/umboni-initiator"
+            echo "- **Direct APK Download:** https://github.com/${GITHUB_REPOSITORY}/releases/download/umboni-initiator/UMBONI-INITIATOR.apk"
+            echo "- **Size:** ${{ steps.validate.outputs.init_size_human }} (${{ steps.validate.outputs.init_size_bytes }} bytes)"
+            echo "- **SHA-256:** \`${{ steps.validate.outputs.init_sha }}\`"
+            echo ""
+            echo "### 2. UMBONI RECEIVER (\`com.umboni.receiver\`)"
+            echo "- **Release Page:** https://github.com/${GITHUB_REPOSITORY}/releases/tag/umboni-receiver"
+            echo "- **Direct APK Download:** https://github.com/${GITHUB_REPOSITORY}/releases/download/umboni-receiver/UMBONI-RECEIVER.apk"
+            echo "- **Size:** ${{ steps.validate.outputs.recv_size_human }} (${{ steps.validate.outputs.recv_size_bytes }} bytes)"
+            echo "- **SHA-256:** \`${{ steps.validate.outputs.recv_sha }}\`"
           } >> "$GITHUB_STEP_SUMMARY"

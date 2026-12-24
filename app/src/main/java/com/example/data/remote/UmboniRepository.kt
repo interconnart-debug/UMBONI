@@ -2,6 +2,7 @@ package com.example.data.remote
 
 import android.content.Context
 import android.util.Log
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.local.AdvanceEntity
 import com.example.data.local.DailyActivityEntity
@@ -275,11 +276,12 @@ class UmboniRepository(
                 if (existing != null) return Result.success(existing)
             }
             val safeName = defaultName.trim().ifBlank { "Partner" }.take(60)
+            val defaultRole = RolePreference.safeParse(BuildConfig.DEFAULT_ROLE).name
             val payload = mapOf(
                 "userId" to uid,
                 "displayName" to safeName,
                 "gender" to GenderOption.PREFER_NOT_TO_SAY.name,
-                "rolePreference" to RolePreference.INITIATOR.name,
+                "rolePreference" to defaultRole,
                 "avatarIndex" to 0L,
                 "themePreset" to ThemePreset.NEUTRAL.name,
                 "colorPalette" to ColorPaletteOption.FOREST_GREEN.name,
@@ -299,7 +301,8 @@ class UmboniRepository(
                 UserProfile(
                     docId = uid,
                     userId = uid,
-                    displayName = safeName
+                    displayName = safeName,
+                    rolePreference = defaultRole
                 )
             )
         } catch (e: CancellationException) {
