@@ -1,0 +1,710 @@
+package com.example.ui
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.connectivity.ConnectivityStatus
+import com.example.data.connectivity.NearbyPeer
+import com.example.data.connectivity.PairingManager
+import com.example.data.export.ReportAnalytics
+import com.example.data.export.ReportSummary
+import com.example.data.local.AdvanceEntity
+import com.example.data.local.DailyActivityEntity
+import com.example.data.local.PairEntity
+import com.example.data.model.AdvanceStatus
+import com.example.data.model.ColorPaletteOption
+import com.example.data.model.ConnectionMethod
+import com.example.data.model.DailyActivityType
+import com.example.data.model.GenderOption
+import com.example.data.model.PairInviteDoc
+import com.example.data.model.PairStatus
+import com.example.data.model.ReportPeriod
+import com.example.data.model.RolePreference
+import com.example.data.model.ThemeModeOption
+import com.example.data.model.ThemePreset
+import com.example.data.model.UserProfile
+import com.example.data.remote.UmboniRepository
+import com.example.data.security.UmboniSecurityManager
+import com.example.notifications.UmboniNotifier
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.time.LocalDate
+
+enum class UmboniTab(val label: String) {
+    HOME("Home"),
+    CALENDAR("Calendar"),
+    RECORD("Record"),
+    REPORTS("Reports"),
+    SETTINGS("Settings")
+}
+
+data class UmboniUiState(
+    val userId: String = "",
+    val profile: UserProfile = UserProfile(),
+    val activePair: PairEntity? = null,
+    val allPairs: List<PairEntity> = emptyList(),
+    val advances: List<AdvanceEntity> = emptyList(),
+    val dailyActivities: List<DailyActivityEntity> = emptyList(),
+    val myInvites: List<PairInviteDoc> = emptyList(),
+    val pendingSyncCount: Int = 0,
+    val connectivity: ConnectivityStatus = ConnectivityStatus(),
+    val nearbyPeers: List<NearbyPeer> = emptyList(),
+    val isLocked: Boolean = false,
+    val isPinEnabled: Boolean = false,
+    val isBiometricEnabled: Boolean = false,
+    val activeInviteCode: String? = null,
+    val lookedUpInvite: PairInviteDoc? = null,
+    val isSyncing: Boolean = false,
+    val lastSyncMessage: String? = null,
+    val errorMessage: String? = null
+) {
+    val rolePreference: RolePreference
+        get() = RolePreference.safeParse(profile.rolePreference)
+
+    val genderOption: GenderOption
+        get() = GenderOption.safeParse(profile.gender)
+
+    val themePreset: ThemePreset
+        get() = ThemePreset.safeParse(profile.themePreset)
+
+    val colorPalette: ColorPaletteOption
+        get() = ColorPaletteOption.safeParse(profile.colorPalette)
+
+    val themeMode: ThemeModeOption
+        get() = ThemeModeOption.safeParse(profile.themeMode)
+
+    val partnerUid: String?
+        get() = activePair?.let { if (it.partnerAUid == userId) it.partnerBUid else it.partnerAUid }
+
+    val partnerName: String?
+        get() = activePair?.let { if (it.partnerAUid == userId) it.partnerBName else it.partnerAName }
+
+    val partnerRole: RolePreference?
+        get() = activePair?.let {
+            val raw = if (it.partnerAUid == userId) it.partnerBRole else it.partnerARole
+            RolePreference.safeParse(raw)
+        }
+}
+
+class UmboniViewModel(
+    private val repository: UmboniRepository,
+    private val security: UmboniSecurityManager,
+    private val pairingManager: PairingManager,
+    private val notifier: UmboniNotifier,
+    private val currentUserId: String,
+    private val initialDisplayName: String
+) : ViewModel() {
+
+    private val _profile = MutableStateFlow(
+        UserProfile(docId = currentUserId, userId = currentUserId, displayName = initialDisplayName.ifBlank { "Partner" })
+    )
+    private val _privateNotesMap = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val _myInvites = MutableStateFlow<List<PairInviteDoc>>(emptyList())
+    private val _isLocked = MutableStateFlow(security.isPinEnabled())
+    private val _isPinEnabled = MutableStateFlow(security.isPinEnabled())
+    private val _isBiometricEnabled = MutableStateFlow(security.isBiometricEnabled())
+    private val _activeInviteCode = MutableStateFlow<String?>(null)
+    private val _lookedUpInvite = MutableStateFlow<PairInviteDoc?>(null)
+    private val _isSyncing = MutableStateFlow(false)
+    private val _lastSyncMessage = MutableStateFlow<String?>(null)
+    private val _errorMessage = MutableStateFlow<String?>(null)
+
+    private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
+
+    private val listenerJobs = mutableListOf<Job>()
+    private var lastKnownAdvanceStatuses = mutableMapOf<String, String>()
+    private var hasLoadedInitialAdvances = false
+
+    val uiState: StateFlow<UmboniUiState> = combine(
+        combine(_profile, repository.localPairs, repository.localAdvances, repository.localDailyActivities, repository.pendingQueueCount) { p, pairs, advs, days, q ->
+            Quint(p, pairs, advs, days, q)
+        },
+        combine(_myInvites, pairingManager.status, pairingManager.discoveredPeers, _isLocked, _isPinEnabled) { inv, conn, peers, locked, pinOn ->
+            Quint(inv, conn, peers, locked, pinOn)
+        },
+        combine(_isBiometricEnabled, _activeInviteCode, _lookedUpInvite, _isSyncing, _lastSyncMessage) { bio, code, looked, syncing, msg ->
+            Quint(bio, code, looked, syncing, msg)
+        },
+        _errorMessage
+    ) { a, b, c, err ->
+        val activePair = a.second.firstOrNull { it.status == PairStatus.ACTIVE.name }
+        UmboniUiState(
+            userId = currentUserId,
+            profile = a.first,
+            activePair = activePair,
+            allPairs = a.second,
+            advances = a.third,
+            dailyActivities = a.fourth,
+            pendingSyncCount = a.fifth,
+            myInvites = b.first,
+            connectivity = b.second,
+            nearbyPeers = b.third,
+            isLocked = b.fourth,
+            isPinEnabled = b.fifth,
+            isBiometricEnabled = c.first,
+            activeInviteCode = c.second,
+            lookedUpInvite = c.third,
+            isSyncing = c.fourth,
+            lastSyncMessage = c.fifth,
+            errorMessage = err
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = UmboniUiState(
+            userId = currentUserId,
+            profile = _profile.value,
+            isLocked = _isLocked.value,
+            isPinEnabled = _isPinEnabled.value,
+            isBiometricEnabled = _isBiometricEnabled.value
+        )
+    )
+
+    init {
+        pairingManager.startNetworkMonitoring()
+        bootstrapProfileAndListeners()
+    }
+
+    private fun bootstrapProfileAndListeners() {
+        viewModelScope.launch {
+            val profileResult = repository.ensureProfileExists(currentUserId, initialDisplayName)
+            profileResult.onSuccess { _profile.value = it }
+            profileResult.onFailure { Log.w(TAG, "Profile bootstrap failed", it) }
+            startCloudListeners()
+            flushQueueNow(silent = true)
+        }
+    }
+
+    private fun startCloudListeners() {
+        cancelListeners()
+        // 1. Profile
+        listenerJobs += viewModelScope.launch {
+            repository.observeProfile(currentUserId)
+                .catch { handleStreamError("profile", it) }
+                .collect { remote ->
+                    if (remote != null) _profile.value = remote
+                }
+        }
+        // 2. Private notes (strictly owner-only)
+        listenerJobs += viewModelScope.launch {
+            repository.observePrivateNotes(currentUserId)
+                .catch { handleStreamError("private notes", it) }
+                .collect { notes ->
+                    _privateNotesMap.value = notes.associate { it.targetId to it.content }
+                }
+        }
+        // 3. Pairs
+        listenerJobs += viewModelScope.launch {
+            repository.observeRemotePairs(currentUserId)
+                .catch { handleStreamError("pairs", it) }
+                .collect { pairs ->
+                    repository.mergeRemotePairs(pairs)
+                }
+        }
+        // 4. Shared advances (two-way equal stream)
+        listenerJobs += viewModelScope.launch {
+            repository.observeRemoteAdvances(currentUserId)
+                .catch { handleStreamError("advances", it) }
+                .collect { docs ->
+                    if (hasLoadedInitialAdvances) {
+                        val p = _profile.value
+                        docs.forEach { doc ->
+                            val prev = lastKnownAdvanceStatuses[doc.advanceId]
+                            if (prev == null && doc.receiverUid == currentUserId && p.notifyPartnerAdvance) {
+                                notifier.showDiscreetNotification(
+                                    doc.advanceId.hashCode(),
+                                    "UMBONI",
+                                    "${doc.initiatorName} initiated an advance.",
+                                    p.discreetNotifications
+                                )
+                            } else if (prev != null && prev != doc.status) {
+                                when {
+                                    doc.status == AdvanceStatus.ACCEPTED.name && doc.initiatorUid == currentUserId && p.notifyResponse ->
+                                        notifier.showDiscreetNotification(
+                                            doc.advanceId.hashCode(),
+                                            "UMBONI",
+                                            "Your advance has been accepted.",
+                                            p.discreetNotifications
+                                        )
+                                    doc.status == AdvanceStatus.DECLINED.name && doc.initiatorUid == currentUserId && p.notifyResponse ->
+                                        notifier.showDiscreetNotification(
+                                            doc.advanceId.hashCode(),
+                                            "UMBONI",
+                                            "Your advance has been declined.",
+                                            p.discreetNotifications
+                                        )
+                                    doc.status == AdvanceStatus.WITHDRAWN.name && doc.receiverUid == currentUserId && p.notifyWithdraw ->
+                                        notifier.showDiscreetNotification(
+                                            doc.advanceId.hashCode(),
+                                            "UMBONI",
+                                            "An advance was withdrawn.",
+                                            p.discreetNotifications
+                                        )
+                                }
+                            }
+                        }
+                    }
+                    lastKnownAdvanceStatuses = docs.associate { it.advanceId to it.status }.toMutableMap()
+                    hasLoadedInitialAdvances = true
+                    repository.mergeRemoteAdvances(docs, _privateNotesMap.value)
+                }
+        }
+        // 5. Daily activities
+        listenerJobs += viewModelScope.launch {
+            repository.observeRemoteDailyActivities(currentUserId)
+                .catch { handleStreamError("daily activities", it) }
+                .collect { docs ->
+                    repository.mergeRemoteDailyActivities(docs, _privateNotesMap.value)
+                }
+        }
+        // 6. My invites
+        listenerJobs += viewModelScope.launch {
+            repository.observeMyInvites(currentUserId)
+                .catch { handleStreamError("invites", it) }
+                .collect { invites ->
+                    _myInvites.value = invites
+                }
+        }
+    }
+
+    private fun handleStreamError(label: String, error: Throwable) {
+        val fsError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (fsError == null && error is CancellationException) throw error
+        val msg = (fsError ?: error).message ?: "Unable to sync $label"
+        Log.w(TAG, "Stream error on $label: $msg", fsError ?: error)
+        _errorMessage.value = msg
+    }
+
+    fun cancelListeners() {
+        listenerJobs.forEach { it.cancel() }
+        listenerJobs.clear()
+    }
+
+    fun clearError() {
+        _errorMessage.value = null
+    }
+
+    // ---- Sync ----
+    fun flushQueueNow(silent: Boolean = false) {
+        viewModelScope.launch {
+            _isSyncing.value = true
+            try {
+                val flushed = repository.flushOfflineQueue()
+                pairingManager.updateLocalIp()
+                if (flushed > 0) {
+                    val msg = "Synchronized $flushed offline record(s)."
+                    _lastSyncMessage.value = msg
+                    _snackbarEvents.tryEmit(msg)
+                    if (_profile.value.notifySync) {
+                        notifier.showDiscreetNotification(101, "UMBONI", msg, _profile.value.discreetNotifications)
+                    }
+                } else if (!silent) {
+                    _lastSyncMessage.value = "All records up to date."
+                    _snackbarEvents.tryEmit("All records up to date.")
+                }
+            } finally {
+                _isSyncing.value = false
+            }
+        }
+    }
+
+    // ---- Advances (Equal Rights) ----
+    fun initiateAdvance(
+        sharedNote: String,
+        privateNote: String,
+        dateIso: String = LocalDate.now().toString()
+    ) {
+        val state = uiState.value
+        viewModelScope.launch {
+            val result = repository.initiateAdvance(
+                activePair = state.activePair,
+                myUid = currentUserId,
+                myName = state.profile.displayName,
+                sharedNote = sharedNote,
+                privateNote = privateNote,
+                dateIso = dateIso,
+                initialStatus = AdvanceStatus.PENDING
+            )
+            result.onSuccess {
+                val msg = if (state.activePair == null) {
+                    "Advance saved locally. Pair with your partner to sync two-way."
+                } else {
+                    "Advance recorded and sent."
+                }
+                _snackbarEvents.tryEmit(msg)
+            }.onFailure {
+                _snackbarEvents.tryEmit(it.localizedMessage ?: "Failed to record advance.")
+            }
+        }
+    }
+
+    fun respondToAdvance(
+        advance: AdvanceEntity,
+        newStatus: AdvanceStatus,
+        explanation: String?
+    ) {
+        viewModelScope.launch {
+            val result = repository.respondToAdvance(advance, newStatus, explanation)
+            result.onSuccess {
+                val label = when (newStatus) {
+                    AdvanceStatus.ACCEPTED -> "Advance accepted. Remember consent can be withdrawn anytime."
+                    AdvanceStatus.DECLINED -> "Advance declined."
+                    AdvanceStatus.WITHDRAWN -> "Advance withdrawn. Record preserved."
+                    AdvanceStatus.PENDING -> "Left pending for later response."
+                    AdvanceStatus.ADVANCED -> "Status updated."
+                }
+                _snackbarEvents.tryEmit(label)
+            }.onFailure {
+                _snackbarEvents.tryEmit(it.localizedMessage ?: "Could not update advance.")
+            }
+        }
+    }
+
+    // ---- Daily Activity ----
+    fun logDailyActivity(
+        dateIso: String,
+        activityType: DailyActivityType,
+        shareWithPartner: Boolean,
+        privateNote: String
+    ) {
+        val state = uiState.value
+        viewModelScope.launch {
+            val result = repository.logDailyActivity(
+                myUid = currentUserId,
+                myName = state.profile.displayName,
+                activePair = state.activePair,
+                dateIso = dateIso,
+                activityType = activityType,
+                shareWithPartner = shareWithPartner,
+                privateNote = privateNote
+            )
+            result.onSuccess {
+                _snackbarEvents.tryEmit("${activityType.label} logged for $dateIso.")
+            }.onFailure {
+                _snackbarEvents.tryEmit(it.localizedMessage ?: "Failed to save daily activity.")
+            }
+        }
+    }
+
+    // ---- Pairing ----
+    fun generateInvite(method: ConnectionMethod = ConnectionMethod.QR_CODE) {
+        val state = uiState.value
+        viewModelScope.launch {
+            repository.createPairInvite(state.profile.displayName, state.rolePreference, method)
+                .onSuccess { code ->
+                    _activeInviteCode.value = code
+                    _snackbarEvents.tryEmit("Invitation code $code ready.")
+                }
+                .onFailure {
+                    _snackbarEvents.tryEmit(it.localizedMessage ?: "Could not create invite.")
+                }
+        }
+    }
+
+    fun lookupInvite(code: String) {
+        viewModelScope.launch {
+            repository.lookupInvite(code)
+                .onSuccess { doc ->
+                    _lookedUpInvite.value = doc
+                    if (doc == null) {
+                        _snackbarEvents.tryEmit("No open invitation found for that code.")
+                    }
+                }
+                .onFailure {
+                    _snackbarEvents.tryEmit(it.localizedMessage ?: "Invalid code.")
+                }
+        }
+    }
+
+    fun clearLookedUpInvite() {
+        _lookedUpInvite.value = null
+    }
+
+    fun respondToInvite(invite: PairInviteDoc, accept: Boolean) {
+        val state = uiState.value
+        viewModelScope.launch {
+            repository.respondToInvite(invite, accept, state.profile.displayName, state.rolePreference)
+                .onSuccess {
+                    _lookedUpInvite.value = null
+                    _snackbarEvents.tryEmit(if (accept) "Paired with ${invite.creatorName}!" else "Invitation declined.")
+                }
+                .onFailure {
+                    _snackbarEvents.tryEmit(it.localizedMessage ?: "Could not update invitation.")
+                }
+        }
+    }
+
+    fun cancelInvite(code: String) {
+        viewModelScope.launch {
+            repository.cancelInvite(code)
+                .onSuccess {
+                    if (_activeInviteCode.value == code) _activeInviteCode.value = null
+                    _snackbarEvents.tryEmit("Invitation cancelled.")
+                }
+                .onFailure {
+                    _snackbarEvents.tryEmit(it.localizedMessage ?: "Could not cancel invitation.")
+                }
+        }
+    }
+
+    fun disconnectOrRevokePair(pairId: String, revoke: Boolean) {
+        viewModelScope.launch {
+            val target = if (revoke) PairStatus.REVOKED else PairStatus.DISCONNECTED
+            repository.updatePairStatus(pairId, target)
+                .onSuccess {
+                    _snackbarEvents.tryEmit(if (revoke) "Access revoked." else "Partner disconnected.")
+                }
+                .onFailure {
+                    _snackbarEvents.tryEmit(it.localizedMessage ?: "Failed to update connection.")
+                }
+        }
+    }
+
+    fun startBlePairing() {
+        viewModelScope.launch {
+            val code = _activeInviteCode.value ?: run {
+                val res = repository.createPairInvite(
+                    _profile.value.displayName,
+                    RolePreference.safeParse(_profile.value.rolePreference),
+                    ConnectionMethod.BLE
+                )
+                res.getOrNull()?.also { _activeInviteCode.value = it } ?: "UMB-LOCAL"
+            }
+            pairingManager.startBleDiscoveryAndAdvertise(code)
+        }
+    }
+
+    fun stopBlePairing() = pairingManager.stopBle()
+
+    fun startWifiDirectPairing() = pairingManager.startWifiDirectDiscovery()
+
+    fun stopWifiDirectPairing() = pairingManager.stopWifiDirect()
+
+    fun startHotspotHost() {
+        viewModelScope.launch {
+            val code = _activeInviteCode.value ?: run {
+                val res = repository.createPairInvite(
+                    _profile.value.displayName,
+                    RolePreference.safeParse(_profile.value.rolePreference),
+                    ConnectionMethod.LOCAL_HOTSPOT
+                )
+                res.getOrNull()?.also { _activeInviteCode.value = it } ?: "UMB-LAN"
+            }
+            pairingManager.hostLocalHotspotHandshake(code, _profile.value.displayName) { partnerCode ->
+                lookupInvite(partnerCode)
+            }
+        }
+    }
+
+    fun connectHotspotPeer(ipAddress: String) {
+        viewModelScope.launch {
+            val myCode = _activeInviteCode.value ?: "UMB-LAN"
+            pairingManager.connectLocalHotspotPeer(ipAddress, myCode, _profile.value.displayName)
+                .onSuccess { partnerCode ->
+                    _snackbarEvents.tryEmit("Received partner code $partnerCode via Local Wi-Fi.")
+                    lookupInvite(partnerCode)
+                }
+                .onFailure {
+                    _snackbarEvents.tryEmit(it.localizedMessage ?: "Could not connect to local IP.")
+                }
+        }
+    }
+
+    fun stopHotspotHost() = pairingManager.stopHotspotServer()
+
+    fun blePermissions() = pairingManager.requiredBlePermissions()
+    fun wifiDirectPermissions() = pairingManager.requiredWifiDirectPermissions()
+    fun hasPermissions(perms: Array<String>) = pairingManager.hasPermissions(perms)
+
+    // ---- Profile, Theme & Notifications ----
+    fun updateDisplayName(name: String) {
+        val clean = name.trim().take(60)
+        if (clean.isEmpty()) return
+        _profile.value = _profile.value.copy(displayName = clean)
+        viewModelScope.launch { repository.updateProfileFields(mapOf("displayName" to clean)) }
+    }
+
+    fun updateGender(gender: GenderOption) {
+        _profile.value = _profile.value.copy(gender = gender.name)
+        viewModelScope.launch { repository.updateProfileFields(mapOf("gender" to gender.name)) }
+    }
+
+    fun updateRolePreference(role: RolePreference) {
+        _profile.value = _profile.value.copy(rolePreference = role.name)
+        viewModelScope.launch {
+            repository.updateProfileFields(mapOf("rolePreference" to role.name))
+            _snackbarEvents.tryEmit("Dashboard role set to ${role.label}. Equal permissions unchanged.")
+        }
+    }
+
+    fun updateAvatar(index: Int) {
+        val safe = index.coerceIn(0, 5)
+        _profile.value = _profile.value.copy(avatarIndex = safe.toLong())
+        viewModelScope.launch { repository.updateProfileFields(mapOf("avatarIndex" to safe.toLong())) }
+    }
+
+    fun updateThemePreset(preset: ThemePreset) {
+        _profile.value = _profile.value.copy(themePreset = preset.name)
+        viewModelScope.launch { repository.updateProfileFields(mapOf("themePreset" to preset.name)) }
+    }
+
+    fun updateColorPalette(palette: ColorPaletteOption) {
+        _profile.value = _profile.value.copy(colorPalette = palette.name)
+        viewModelScope.launch { repository.updateProfileFields(mapOf("colorPalette" to palette.name)) }
+    }
+
+    fun updateThemeMode(mode: ThemeModeOption) {
+        _profile.value = _profile.value.copy(themeMode = mode.name)
+        viewModelScope.launch { repository.updateProfileFields(mapOf("themeMode" to mode.name)) }
+    }
+
+    fun updateCustomColors(accentHex: String?, bgHex: String?) {
+        val validAccent = accentHex?.takeIf { Regex("^#[0-9A-Fa-f]{6}$").matches(it) }
+        val validBg = bgHex?.takeIf { Regex("^#[0-9A-Fa-f]{6}$").matches(it) }
+        _profile.value = _profile.value.copy(
+            themePreset = ThemePreset.CUSTOM.name,
+            colorPalette = ColorPaletteOption.CUSTOM.name,
+            customAccentHex = validAccent ?: _profile.value.customAccentHex,
+            customBgHex = validBg ?: _profile.value.customBgHex
+        )
+        val map = mutableMapOf<String, Any?>(
+            "themePreset" to ThemePreset.CUSTOM.name,
+            "colorPalette" to ColorPaletteOption.CUSTOM.name
+        )
+        validAccent?.let { map["customAccentHex"] = it }
+        validBg?.let { map["customBgHex"] = it }
+        viewModelScope.launch { repository.updateProfileFields(map) }
+    }
+
+    fun updateFontScale(scale: Float) {
+        val clamped = scale.coerceIn(0.85f, 1.35f)
+        _profile.value = _profile.value.copy(fontScale = clamped.toDouble())
+        viewModelScope.launch { repository.updateProfileFields(mapOf("fontScale" to clamped.toDouble())) }
+    }
+
+    fun updateNotificationPrefs(
+        discreet: Boolean = _profile.value.discreetNotifications,
+        partnerAdvance: Boolean = _profile.value.notifyPartnerAdvance,
+        response: Boolean = _profile.value.notifyResponse,
+        withdraw: Boolean = _profile.value.notifyWithdraw,
+        sync: Boolean = _profile.value.notifySync,
+        weeklyReport: Boolean = _profile.value.notifyWeeklyReport
+    ) {
+        _profile.value = _profile.value.copy(
+            discreetNotifications = discreet,
+            notifyPartnerAdvance = partnerAdvance,
+            notifyResponse = response,
+            notifyWithdraw = withdraw,
+            notifySync = sync,
+            notifyWeeklyReport = weeklyReport
+        )
+        viewModelScope.launch {
+            repository.updateProfileFields(
+                mapOf(
+                    "discreetNotifications" to discreet,
+                    "notifyPartnerAdvance" to partnerAdvance,
+                    "notifyResponse" to response,
+                    "notifyWithdraw" to withdraw,
+                    "notifySync" to sync,
+                    "notifyWeeklyReport" to weeklyReport
+                )
+            )
+        }
+    }
+
+    // ---- PIN & Biometric Security ----
+    fun enablePin(pin: String): Boolean {
+        return try {
+            security.setPin(pin)
+            _isPinEnabled.value = true
+            _snackbarEvents.tryEmit("PIN lock enabled.")
+            true
+        } catch (e: Exception) {
+            _snackbarEvents.tryEmit(e.localizedMessage ?: "Invalid PIN.")
+            false
+        }
+    }
+
+    fun disablePin() {
+        security.clearPin()
+        _isPinEnabled.value = false
+        _isBiometricEnabled.value = false
+        _isLocked.value = false
+        _snackbarEvents.tryEmit("PIN lock removed.")
+    }
+
+    fun toggleBiometric(enabled: Boolean) {
+        if (!_isPinEnabled.value && enabled) {
+            _snackbarEvents.tryEmit("Set a PIN first as your secure fallback.")
+            return
+        }
+        security.setBiometricEnabled(enabled)
+        _isBiometricEnabled.value = enabled
+    }
+
+    fun unlockWithPin(pin: String): Boolean {
+        val ok = security.verifyPin(pin)
+        if (ok) _isLocked.value = false
+        return ok
+    }
+
+    fun unlockWithBiometric(activityContext: android.content.Context, onError: (String) -> Unit) {
+        security.promptBiometricUnlock(
+            activityContext = activityContext,
+            onSuccess = { _isLocked.value = false },
+            onError = onError
+        )
+    }
+
+    fun lockNow() {
+        if (_isPinEnabled.value) _isLocked.value = true
+    }
+
+    // ---- Reports ----
+    fun buildReport(period: ReportPeriod, anchorDate: LocalDate = LocalDate.now()): ReportSummary {
+        val s = uiState.value
+        return ReportAnalytics.buildSummary(
+            period = period,
+            anchorDate = anchorDate,
+            myUid = currentUserId,
+            myName = s.profile.displayName,
+            partnerUid = s.partnerUid,
+            partnerName = s.partnerName,
+            advances = s.advances,
+            dailyActivities = s.dailyActivities
+        )
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        cancelListeners()
+        pairingManager.release()
+    }
+
+    private data class Quint<A, B, C, D, E>(
+        val first: A,
+        val second: B,
+        val third: C,
+        val fourth: D,
+        val fifth: E
+    )
+
+    private companion object {
+        const val TAG = "UmboniVM"
+    }
+}

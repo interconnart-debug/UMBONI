@@ -1,0 +1,924 @@
+package com.example.data.remote
+
+import android.content.Context
+import android.util.Log
+import com.example.R
+import com.example.data.local.AdvanceEntity
+import com.example.data.local.DailyActivityEntity
+import com.example.data.local.OfflineSyncQueueEntity
+import com.example.data.local.PairEntity
+import com.example.data.local.UmboniDao
+import com.example.data.model.AdvanceStatus
+import com.example.data.model.ColorPaletteOption
+import com.example.data.model.ConnectionMethod
+import com.example.data.model.DailyActivityDoc
+import com.example.data.model.DailyActivityType
+import com.example.data.model.GenderOption
+import com.example.data.model.InviteStatus
+import com.example.data.model.PairConnectionDoc
+import com.example.data.model.PairInviteDoc
+import com.example.data.model.PairStatus
+import com.example.data.model.PrivateNoteDoc
+import com.example.data.model.RolePreference
+import com.example.data.model.SharedAdvanceDoc
+import com.example.data.model.SyncStatus
+import com.example.data.model.ThemeModeOption
+import com.example.data.model.ThemePreset
+import com.example.data.model.UserProfile
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import org.json.JSONObject
+import java.security.SecureRandom
+import java.time.LocalDate
+import java.util.UUID
+
+/**
+ * Local-first, equal-rights two-way repository backed by Room + Firebase Firestore.
+ * Enforces:
+ * - Single authoritative record ID per advance (never counted twice).
+ * - Strict isolation of private notes under /users/{uid}/privateNotes/{noteId}.
+ * - Action-based status transitions matching firestore.rules 1:1.
+ * - Offline queueing and automatic sync replay.
+ */
+class UmboniRepository(
+    private val db: FirebaseFirestore,
+    private val dao: UmboniDao,
+    private val auth: FirebaseAuth = Firebase.auth
+) {
+    constructor(context: Context, dao: UmboniDao) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        ),
+        dao
+    )
+
+    private fun requireUserId(): String {
+        return auth.currentUser?.uid
+            ?: throw IllegalStateException("Please sign in with Google before accessing cloud sync.")
+    }
+
+    // ---- Reactive local streams (instant offline-first UI) ----
+    val localAdvances: Flow<List<AdvanceEntity>> = dao.observeAdvances()
+    val localDailyActivities: Flow<List<DailyActivityEntity>> = dao.observeDailyActivities()
+    val localPairs: Flow<List<PairEntity>> = dao.observePairs()
+    val pendingQueueCount: Flow<Int> = dao.observeQueue().map { it.size }
+
+    // ---- Reactive Firestore streams ----
+    fun observeProfile(userId: String): Flow<UserProfile?> = flow {
+        val path = "users/$userId"
+        emitAll(
+            db.collection("users").document(userId)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    val fsError = unwrapFirestoreError(error)
+                    if (fsError == null && error is CancellationException) throw error
+                    if (auth.currentUser?.uid == userId) {
+                        handleFirestoreError(fsError ?: error, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeRemotePairs(userId: String): Flow<List<PairConnectionDoc>> = flow {
+        val path = "pairs"
+        emitAll(
+            db.collection(path)
+                .whereArrayContains("memberUids", userId)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(PairConnectionDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    val fsError = unwrapFirestoreError(error)
+                    if (fsError == null && error is CancellationException) throw error
+                    if (auth.currentUser?.uid == userId) {
+                        handleFirestoreError(fsError ?: error, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeRemoteAdvances(userId: String): Flow<List<SharedAdvanceDoc>> = flow {
+        val path = "advances"
+        emitAll(
+            db.collection(path)
+                .whereArrayContains("memberUids", userId)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(SharedAdvanceDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    val fsError = unwrapFirestoreError(error)
+                    if (fsError == null && error is CancellationException) throw error
+                    if (auth.currentUser?.uid == userId) {
+                        handleFirestoreError(fsError ?: error, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeRemoteDailyActivities(userId: String): Flow<List<DailyActivityDoc>> = flow {
+        val path = "dailyActivities"
+        emitAll(
+            db.collection(path)
+                .whereArrayContains("memberUids", userId)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(DailyActivityDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    val fsError = unwrapFirestoreError(error)
+                    if (fsError == null && error is CancellationException) throw error
+                    if (auth.currentUser?.uid == userId) {
+                        handleFirestoreError(fsError ?: error, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observePrivateNotes(userId: String): Flow<List<PrivateNoteDoc>> = flow {
+        val path = "users/$userId/privateNotes"
+        emitAll(
+            db.collection("users").document(userId).collection("privateNotes")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(PrivateNoteDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    val fsError = unwrapFirestoreError(error)
+                    if (fsError == null && error is CancellationException) throw error
+                    if (auth.currentUser?.uid == userId) {
+                        handleFirestoreError(fsError ?: error, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeMyInvites(userId: String): Flow<List<PairInviteDoc>> = flow {
+        val path = "pairInvites"
+        emitAll(
+            db.collection(path)
+                .whereEqualTo("creatorUid", userId)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(PairInviteDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    val fsError = unwrapFirestoreError(error)
+                    if (fsError == null && error is CancellationException) throw error
+                    if (auth.currentUser?.uid == userId) {
+                        handleFirestoreError(fsError ?: error, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    // ---- Sync incoming remote docs into local Room cache ----
+    suspend fun mergeRemotePairs(docs: List<PairConnectionDoc>) {
+        val mapped = docs.map { doc ->
+            PairEntity(
+                pairId = doc.pairId,
+                partnerAUid = doc.partnerAUid,
+                partnerAName = doc.partnerAName,
+                partnerARole = doc.partnerARole,
+                partnerBUid = doc.partnerBUid,
+                partnerBName = doc.partnerBName,
+                partnerBRole = doc.partnerBRole,
+                status = doc.status,
+                approvedByCsv = doc.approvedByUids.joinToString(","),
+                connectionMethod = doc.connectionMethod,
+                updatedAtMillis = doc.updatedAt?.toDate()?.time ?: System.currentTimeMillis()
+            )
+        }
+        if (mapped.isNotEmpty()) dao.upsertPairs(mapped)
+    }
+
+    suspend fun mergeRemoteAdvances(docs: List<SharedAdvanceDoc>, privateNotesByTarget: Map<String, String>) {
+        val merged = docs.map { doc ->
+            val local = dao.getAdvanceById(doc.advanceId)
+            val resolvedNote = privateNotesByTarget[doc.advanceId] ?: local?.privateNote
+            val now = System.currentTimeMillis()
+            AdvanceEntity(
+                recordId = doc.advanceId,
+                pairId = doc.pairId,
+                initiatorUid = doc.initiatorUid,
+                initiatorName = doc.initiatorName,
+                receiverUid = doc.receiverUid,
+                receiverName = doc.receiverName,
+                status = doc.status,
+                sharedNote = doc.sharedNote,
+                privateNote = resolvedNote,
+                responseExplanation = doc.responseExplanation,
+                dateIso = doc.dateIso,
+                eventTimeMillis = doc.eventTimeMillis,
+                responseTimeMillis = doc.responseTimeMillis,
+                updatedAtMillis = doc.updatedAt?.toDate()?.time ?: doc.eventTimeMillis,
+                syncStatus = SyncStatus.SYNCED.name,
+                lastSyncedAtMillis = now
+            )
+        }
+        if (merged.isNotEmpty()) dao.upsertAdvances(merged)
+    }
+
+    suspend fun mergeRemoteDailyActivities(docs: List<DailyActivityDoc>, privateNotesByTarget: Map<String, String>) {
+        val merged = docs.map { doc ->
+            val local = dao.getDailyActivityById(doc.activityId)
+            val resolvedNote = privateNotesByTarget[doc.activityId] ?: local?.privateNote
+            DailyActivityEntity(
+                recordId = doc.activityId,
+                pairId = doc.pairId,
+                ownerUid = doc.ownerUid,
+                ownerName = doc.ownerName,
+                dateIso = doc.dateIso,
+                activityType = doc.activityType,
+                shareWithPartner = doc.shareWithPartner,
+                privateNote = resolvedNote,
+                updatedAtMillis = doc.updatedAt?.toDate()?.time ?: System.currentTimeMillis(),
+                syncStatus = SyncStatus.SYNCED.name
+            )
+        }
+        if (merged.isNotEmpty()) dao.upsertDailyActivities(merged)
+    }
+
+    // ---- Profile mutations ----
+    suspend fun ensureProfileExists(userId: String, defaultName: String): Result<UserProfile> {
+        val path = "users/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Account mismatch." }
+            val ref = db.collection("users").document(uid)
+            val snap = ref.get().await()
+            if (snap.exists()) {
+                val existing = snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                if (existing != null) return Result.success(existing)
+            }
+            val safeName = defaultName.trim().ifBlank { "Partner" }.take(60)
+            val payload = mapOf(
+                "userId" to uid,
+                "displayName" to safeName,
+                "gender" to GenderOption.PREFER_NOT_TO_SAY.name,
+                "rolePreference" to RolePreference.INITIATOR.name,
+                "avatarIndex" to 0L,
+                "themePreset" to ThemePreset.NEUTRAL.name,
+                "colorPalette" to ColorPaletteOption.FOREST_GREEN.name,
+                "themeMode" to ThemeModeOption.SYSTEM.name,
+                "fontScale" to 1.0,
+                "discreetNotifications" to true,
+                "notifyPartnerAdvance" to true,
+                "notifyResponse" to true,
+                "notifyWithdraw" to true,
+                "notifySync" to false,
+                "notifyWeeklyReport" to true,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            ref.set(payload).await()
+            Result.success(
+                UserProfile(
+                    docId = uid,
+                    userId = uid,
+                    displayName = safeName
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateProfileFields(fields: Map<String, Any?>): Result<Unit> {
+        var path = "users/unknown"
+        return try {
+            val uid = requireUserId()
+            path = "users/$uid"
+            val sanitized = mutableMapOf<String, Any>()
+            fields.forEach { (k, v) -> if (v != null) sanitized[k] = v }
+            sanitized["updatedAt"] = FieldValue.serverTimestamp()
+            db.collection("users").document(uid).update(sanitized).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // ---- Pairing: QR / Invite Code (Mutual Consent, Zero Permanent Passwords) ----
+    suspend fun createPairInvite(
+        displayName: String,
+        rolePreference: RolePreference,
+        method: ConnectionMethod = ConnectionMethod.QR_CODE
+    ): Result<String> {
+        var path = "pairInvites"
+        return try {
+            val uid = requireUserId()
+            val code = generateInviteCode()
+            path = "pairInvites/$code"
+            val expiresAt = System.currentTimeMillis() + INVITE_TTL_MILLIS
+            val allowedMethod = when (method) {
+                ConnectionMethod.REMOTE_CLOUD -> ConnectionMethod.QR_CODE.name
+                else -> method.name
+            }
+            val payload = mapOf(
+                "creatorUid" to uid,
+                "creatorName" to displayName.trim().ifBlank { "Partner" }.take(60),
+                "creatorRole" to rolePreference.name,
+                "connectionMethod" to allowedMethod,
+                "status" to InviteStatus.OPEN.name,
+                "expiresAtMillis" to expiresAt,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("pairInvites").document(code).set(payload).await()
+            Result.success(code)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun lookupInvite(rawCode: String): Result<PairInviteDoc?> {
+        val code = rawCode.trim().uppercase().replace(Regex("[^A-Z0-9\\-]"), "")
+        if (code.length !in 4..32) return Result.failure(IllegalArgumentException("Enter a valid invitation code."))
+        val path = "pairInvites/$code"
+        return try {
+            requireUserId()
+            val snap = db.collection("pairInvites").document(code).get().await()
+            if (!snap.exists()) return Result.success(null)
+            val doc = snap.toObject(PairInviteDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            Result.success(doc)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun respondToInvite(
+        invite: PairInviteDoc,
+        accept: Boolean,
+        myDisplayName: String,
+        myRole: RolePreference
+    ): Result<String?> {
+        val inviteCode = invite.inviteCode
+        return try {
+            val uid = requireUserId()
+            require(invite.creatorUid != uid) { "You cannot accept your own invitation." }
+            require(invite.status == InviteStatus.OPEN.name) { "This invitation is no longer open." }
+            if (accept && invite.expiresAtMillis < System.currentTimeMillis()) {
+                return Result.failure(IllegalStateException("This invitation code has expired. Generate a fresh code."))
+            }
+            val safeMyName = myDisplayName.trim().ifBlank { "Partner" }.take(60)
+            if (!accept) {
+                db.collection("pairInvites").document(inviteCode).update(
+                    mapOf(
+                        "status" to InviteStatus.DECLINED.name,
+                        "responderUid" to uid,
+                        "responderName" to safeMyName,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                return Result.success(null)
+            }
+
+            // Create mutually consented pair record (creator initiated invite + responder accepted)
+            val pairId = "pair_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+            val pairPayload = mapOf(
+                "memberUids" to listOf(invite.creatorUid, uid),
+                "partnerAUid" to invite.creatorUid,
+                "partnerAName" to invite.creatorName.take(60),
+                "partnerARole" to invite.creatorRole,
+                "partnerBUid" to uid,
+                "partnerBName" to safeMyName,
+                "partnerBRole" to myRole.name,
+                "status" to PairStatus.ACTIVE.name,
+                "approvedByUids" to listOf(invite.creatorUid, uid),
+                "connectionMethod" to invite.connectionMethod,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("pairs").document(pairId).set(pairPayload).await()
+            db.collection("pairInvites").document(inviteCode).update(
+                mapOf(
+                    "status" to InviteStatus.ACCEPTED.name,
+                    "responderUid" to uid,
+                    "responderName" to safeMyName,
+                    "pairId" to pairId,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "activePairId" to pairId,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            dao.upsertPair(
+                PairEntity(
+                    pairId = pairId,
+                    partnerAUid = invite.creatorUid,
+                    partnerAName = invite.creatorName,
+                    partnerARole = invite.creatorRole,
+                    partnerBUid = uid,
+                    partnerBName = safeMyName,
+                    partnerBRole = myRole.name,
+                    status = PairStatus.ACTIVE.name,
+                    approvedByCsv = "${invite.creatorUid},$uid",
+                    connectionMethod = invite.connectionMethod,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+            )
+            Result.success(pairId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "pairInvites/$inviteCode")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun cancelInvite(inviteCode: String): Result<Unit> {
+        val path = "pairInvites/$inviteCode"
+        return try {
+            requireUserId()
+            db.collection("pairInvites").document(inviteCode).update(
+                mapOf(
+                    "status" to InviteStatus.CANCELLED.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updatePairStatus(pairId: String, newStatus: PairStatus): Result<Unit> {
+        val path = "pairs/$pairId"
+        return try {
+            requireUserId()
+            db.collection("pairs").document(pairId).update(
+                mapOf(
+                    "status" to newStatus.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // ---- Advances (Equal initiation & response rights, single record ID) ----
+    suspend fun initiateAdvance(
+        activePair: PairEntity?,
+        myUid: String,
+        myName: String,
+        sharedNote: String?,
+        privateNote: String?,
+        dateIso: String = LocalDate.now().toString(),
+        initialStatus: AdvanceStatus = AdvanceStatus.PENDING
+    ): Result<AdvanceEntity> {
+        val recordId = "adv_${UUID.randomUUID().toString().replace("-", "").take(20)}"
+        val now = System.currentTimeMillis()
+        val partnerUid = if (activePair != null) {
+            if (activePair.partnerAUid == myUid) activePair.partnerBUid else activePair.partnerAUid
+        } else {
+            "unpaired_local"
+        }
+        val partnerName = if (activePair != null) {
+            if (activePair.partnerAUid == myUid) activePair.partnerBName else activePair.partnerAName
+        } else {
+            "Unpaired partner"
+        }
+        val pairId = activePair?.pairId ?: "local_only"
+        val cleanShared = sharedNote?.trim()?.takeIf { it.isNotEmpty() }?.take(500)
+        val cleanPrivate = privateNote?.trim()?.takeIf { it.isNotEmpty() }?.take(1000)
+
+        val localEntity = AdvanceEntity(
+            recordId = recordId,
+            pairId = pairId,
+            initiatorUid = myUid,
+            initiatorName = myName.take(60),
+            receiverUid = partnerUid,
+            receiverName = partnerName.take(60),
+            status = initialStatus.name,
+            sharedNote = cleanShared,
+            privateNote = cleanPrivate,
+            responseExplanation = null,
+            dateIso = dateIso,
+            eventTimeMillis = now,
+            responseTimeMillis = null,
+            updatedAtMillis = now,
+            syncStatus = if (activePair == null) SyncStatus.LOCAL_ONLY.name else SyncStatus.PENDING_UPLOAD.name,
+            lastSyncedAtMillis = null
+        )
+        dao.upsertAdvance(localEntity)
+
+        // If not paired yet, store locally & save private note encrypted
+        if (activePair == null || activePair.status != PairStatus.ACTIVE.name) {
+            if (cleanPrivate != null) {
+                savePrivateNoteRemote(myUid, "ADVANCE", recordId, cleanPrivate)
+            }
+            return Result.success(localEntity)
+        }
+
+        return try {
+            val uid = requireUserId()
+            check(uid == myUid)
+            val payload = mapOf(
+                "pairId" to pairId,
+                "memberUids" to listOf(uid, partnerUid),
+                "initiatorUid" to uid,
+                "initiatorName" to myName.trim().ifBlank { "Partner" }.take(60),
+                "receiverUid" to partnerUid,
+                "receiverName" to partnerName.trim().ifBlank { "Partner" }.take(60),
+                "status" to initialStatus.name,
+                "sharedNote" to cleanShared,
+                "dateIso" to dateIso,
+                "eventTimeMillis" to now,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            db.collection("advances").document(recordId).set(payload).await()
+            if (cleanPrivate != null) {
+                savePrivateNoteRemote(uid, "ADVANCE", recordId, cleanPrivate)
+            }
+            val synced = localEntity.copy(
+                syncStatus = SyncStatus.SYNCED.name,
+                lastSyncedAtMillis = System.currentTimeMillis()
+            )
+            dao.upsertAdvance(synced)
+            Result.success(synced)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Offline or sync failed; queued advance $recordId locally", e)
+            enqueueAdvanceCreate(localEntity)
+            handleFirestoreError(e, OperationType.CREATE, "advances/$recordId")
+            Result.success(localEntity)
+        }
+    }
+
+    suspend fun respondToAdvance(
+        advance: AdvanceEntity,
+        newStatus: AdvanceStatus,
+        explanation: String?
+    ): Result<AdvanceEntity> {
+        val now = System.currentTimeMillis()
+        val cleanExplanation = explanation?.trim()?.takeIf { it.isNotEmpty() }?.take(500)
+        val updatedLocal = advance.copy(
+            status = newStatus.name,
+            responseExplanation = cleanExplanation ?: advance.responseExplanation,
+            responseTimeMillis = now,
+            updatedAtMillis = now,
+            syncStatus = if (advance.pairId == "local_only") SyncStatus.LOCAL_ONLY.name else SyncStatus.PENDING_UPLOAD.name
+        )
+        dao.upsertAdvance(updatedLocal)
+
+        if (advance.pairId == "local_only") {
+            return Result.success(updatedLocal)
+        }
+
+        return try {
+            requireUserId()
+            val updateMap = mapOf(
+                "status" to newStatus.name,
+                "responseExplanation" to cleanExplanation,
+                "responseTimeMillis" to now,
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            db.collection("advances").document(advance.recordId).update(updateMap).await()
+            val synced = updatedLocal.copy(
+                syncStatus = SyncStatus.SYNCED.name,
+                lastSyncedAtMillis = System.currentTimeMillis()
+            )
+            dao.upsertAdvance(synced)
+            Result.success(synced)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            enqueueAdvanceStatusUpdate(updatedLocal)
+            handleFirestoreError(e, OperationType.UPDATE, "advances/${advance.recordId}")
+            Result.success(updatedLocal)
+        }
+    }
+
+    // ---- Daily Activity Tracking (separate from shared advance transactions) ----
+    suspend fun logDailyActivity(
+        myUid: String,
+        myName: String,
+        activePair: PairEntity?,
+        dateIso: String,
+        activityType: DailyActivityType,
+        shareWithPartner: Boolean,
+        privateNote: String?
+    ): Result<DailyActivityEntity> {
+        val recordId = "day_${myUid.take(8)}_${dateIso.replace("-", "")}_${activityType.name.lowercase()}"
+        val now = System.currentTimeMillis()
+        val cleanPrivate = privateNote?.trim()?.takeIf { it.isNotEmpty() }?.take(1000)
+        val canShare = shareWithPartner && activePair != null && activePair.status == PairStatus.ACTIVE.name
+        val partnerUid = if (canShare && activePair != null) {
+            if (activePair.partnerAUid == myUid) activePair.partnerBUid else activePair.partnerAUid
+        } else null
+        val memberUids = if (canShare && partnerUid != null) listOf(myUid, partnerUid) else listOf(myUid)
+
+        val localEntity = DailyActivityEntity(
+            recordId = recordId,
+            pairId = if (canShare) activePair?.pairId else null,
+            ownerUid = myUid,
+            ownerName = myName.take(60),
+            dateIso = dateIso,
+            activityType = activityType.name,
+            shareWithPartner = canShare,
+            privateNote = cleanPrivate,
+            updatedAtMillis = now,
+            syncStatus = SyncStatus.PENDING_UPLOAD.name
+        )
+        dao.upsertDailyActivity(localEntity)
+
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("dailyActivities").document(recordId)
+            val snap = ref.get().await()
+            if (snap.exists()) {
+                val updateMap = mapOf(
+                    "pairId" to localEntity.pairId,
+                    "memberUids" to memberUids,
+                    "dateIso" to dateIso,
+                    "activityType" to activityType.name,
+                    "shareWithPartner" to canShare,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                ref.update(updateMap).await()
+            } else {
+                val createMap = mapOf(
+                    "ownerUid" to uid,
+                    "ownerName" to myName.trim().ifBlank { "Partner" }.take(60),
+                    "pairId" to localEntity.pairId,
+                    "memberUids" to memberUids,
+                    "dateIso" to dateIso,
+                    "activityType" to activityType.name,
+                    "shareWithPartner" to canShare,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                ref.set(createMap).await()
+            }
+            if (cleanPrivate != null) {
+                savePrivateNoteRemote(uid, "DAILY", recordId, cleanPrivate)
+            }
+            val synced = localEntity.copy(syncStatus = SyncStatus.SYNCED.name)
+            dao.upsertDailyActivity(synced)
+            Result.success(synced)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            enqueueDailyActivity(localEntity, memberUids)
+            handleFirestoreError(e, OperationType.WRITE, "dailyActivities/$recordId")
+            Result.success(localEntity)
+        }
+    }
+
+    // ---- Private notes strictly stored under /users/{uid}/privateNotes ----
+    suspend fun savePrivateNoteRemote(ownerUid: String, targetType: String, targetId: String, content: String): Result<Unit> {
+        val noteId = "note_${targetType.lowercase()}_$targetId"
+        val path = "users/$ownerUid/privateNotes/$noteId"
+        return try {
+            val uid = requireUserId()
+            check(uid == ownerUid)
+            val ref = db.collection("users").document(uid).collection("privateNotes").document(noteId)
+            val snap = ref.get().await()
+            if (snap.exists()) {
+                ref.update(
+                    mapOf(
+                        "content" to content.take(1000),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                ref.set(
+                    mapOf(
+                        "targetType" to targetType,
+                        "targetId" to targetId,
+                        "content" to content.take(1000),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    // ---- Offline Queue Replay ----
+    suspend fun flushOfflineQueue(): Int {
+        val pending = dao.getPendingQueue()
+        if (pending.isEmpty()) return 0
+        var syncedCount = 0
+        val uid = auth.currentUser?.uid ?: return 0
+
+        for (item in pending) {
+            try {
+                val json = JSONObject(item.payloadJson)
+                when (item.entityType) {
+                    "ADVANCE" -> {
+                        if (item.operation == "CREATE") {
+                            val map = mutableMapOf<String, Any>(
+                                "pairId" to json.getString("pairId"),
+                                "memberUids" to listOf(json.getString("initiatorUid"), json.getString("receiverUid")),
+                                "initiatorUid" to json.getString("initiatorUid"),
+                                "initiatorName" to json.getString("initiatorName"),
+                                "receiverUid" to json.getString("receiverUid"),
+                                "receiverName" to json.getString("receiverName"),
+                                "status" to json.getString("status"),
+                                "dateIso" to json.getString("dateIso"),
+                                "eventTimeMillis" to json.getLong("eventTimeMillis"),
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                            json.optString("sharedNote").takeIf { it.isNotBlank() }?.let { map["sharedNote"] = it }
+                            db.collection("advances").document(item.entityId).set(map).await()
+                        } else {
+                            val map = mutableMapOf<String, Any>(
+                                "status" to json.getString("status"),
+                                "responseTimeMillis" to json.getLong("responseTimeMillis"),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                            json.optString("responseExplanation").takeIf { it.isNotBlank() }?.let {
+                                map["responseExplanation"] = it
+                            }
+                            db.collection("advances").document(item.entityId).update(map).await()
+                        }
+                        dao.getAdvanceById(item.entityId)?.let { local ->
+                            dao.upsertAdvance(
+                                local.copy(
+                                    syncStatus = SyncStatus.SYNCED.name,
+                                    lastSyncedAtMillis = System.currentTimeMillis()
+                                )
+                            )
+                        }
+                    }
+
+                    "DAILY" -> {
+                        val ref = db.collection("dailyActivities").document(item.entityId)
+                        val members = mutableListOf(uid)
+                        json.optString("partnerUid").takeIf { it.isNotBlank() }?.let { members.add(it) }
+                        val snap = ref.get().await()
+                        val data = mutableMapOf<String, Any>(
+                            "memberUids" to members,
+                            "dateIso" to json.getString("dateIso"),
+                            "activityType" to json.getString("activityType"),
+                            "shareWithPartner" to json.getBoolean("shareWithPartner"),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                        json.optString("pairId").takeIf { it.isNotBlank() }?.let { data["pairId"] = it }
+                        if (snap.exists()) {
+                            ref.update(data).await()
+                        } else {
+                            data["ownerUid"] = uid
+                            data["ownerName"] = json.getString("ownerName")
+                            data["createdAt"] = FieldValue.serverTimestamp()
+                            ref.set(data).await()
+                        }
+                        dao.getDailyActivityById(item.entityId)?.let { local ->
+                            dao.upsertDailyActivity(local.copy(syncStatus = SyncStatus.SYNCED.name))
+                        }
+                    }
+                }
+                dao.removeFromQueue(item.queueId)
+                syncedCount++
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Queue replay failed for ${item.queueId}; keeping for retry", e)
+                dao.incrementRetry(item.queueId)
+            }
+        }
+        return syncedCount
+    }
+
+    private suspend fun enqueueAdvanceCreate(entity: AdvanceEntity) {
+        val json = JSONObject().apply {
+            put("pairId", entity.pairId)
+            put("initiatorUid", entity.initiatorUid)
+            put("initiatorName", entity.initiatorName)
+            put("receiverUid", entity.receiverUid)
+            put("receiverName", entity.receiverName)
+            put("status", entity.status)
+            put("dateIso", entity.dateIso)
+            put("eventTimeMillis", entity.eventTimeMillis)
+            entity.sharedNote?.let { put("sharedNote", it) }
+        }
+        dao.enqueue(
+            OfflineSyncQueueEntity(
+                queueId = "q_adv_c_${entity.recordId}",
+                entityType = "ADVANCE",
+                entityId = entity.recordId,
+                operation = "CREATE",
+                payloadJson = json.toString(),
+                createdAtMillis = System.currentTimeMillis(),
+                retryCount = 0
+            )
+        )
+    }
+
+    private suspend fun enqueueAdvanceStatusUpdate(entity: AdvanceEntity) {
+        val json = JSONObject().apply {
+            put("status", entity.status)
+            put("responseTimeMillis", entity.responseTimeMillis ?: System.currentTimeMillis())
+            entity.responseExplanation?.let { put("responseExplanation", it) }
+        }
+        dao.enqueue(
+            OfflineSyncQueueEntity(
+                queueId = "q_adv_u_${entity.recordId}_${System.currentTimeMillis()}",
+                entityType = "ADVANCE",
+                entityId = entity.recordId,
+                operation = "UPDATE",
+                payloadJson = json.toString(),
+                createdAtMillis = System.currentTimeMillis(),
+                retryCount = 0
+            )
+        )
+    }
+
+    private suspend fun enqueueDailyActivity(entity: DailyActivityEntity, memberUids: List<String>) {
+        val partnerUid = memberUids.firstOrNull { it != entity.ownerUid }
+        val json = JSONObject().apply {
+            put("ownerName", entity.ownerName)
+            put("dateIso", entity.dateIso)
+            put("activityType", entity.activityType)
+            put("shareWithPartner", entity.shareWithPartner)
+            entity.pairId?.let { put("pairId", it) }
+            partnerUid?.let { put("partnerUid", it) }
+        }
+        dao.enqueue(
+            OfflineSyncQueueEntity(
+                queueId = "q_day_${entity.recordId}",
+                entityType = "DAILY",
+                entityId = entity.recordId,
+                operation = "UPSERT",
+                payloadJson = json.toString(),
+                createdAtMillis = System.currentTimeMillis(),
+                retryCount = 0
+            )
+        )
+    }
+
+    private fun unwrapFirestoreError(error: Throwable): FirebaseFirestoreException? =
+        generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+
+    private fun generateInviteCode(): String {
+        val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        val random = SecureRandom()
+        val p1 = (1..4).map { chars[random.nextInt(chars.length)] }.joinToString("")
+        val p2 = (1..4).map { chars[random.nextInt(chars.length)] }.joinToString("")
+        return "UMB-$p1-$p2"
+    }
+
+    private companion object {
+        const val TAG = "UmboniRepo"
+        const val INVITE_TTL_MILLIS = 24L * 60L * 60L * 1000L
+    }
+}

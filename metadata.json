@@ -1,0 +1,6 @@
+{
+  "name": "UMBONI",
+  "description": "Gender-neutral, consent-centered two-way relationship advance tracking, shared calendar, pairing, and reporting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

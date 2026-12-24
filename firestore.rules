@@ -1,0 +1,331 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Shared hardened helpers ----
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateIso(s) {
+      return s is string && s.size() == 10 && s.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidHex(s) {
+      return s is string && s.size() == 7 && s.matches('^#[0-9A-Fa-f]{6}$');
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidRole(r) {
+      return r in ['INITIATOR', 'RECEIVER'];
+    }
+
+    function isValidConnectionMethod(m) {
+      return m in ['QR_CODE', 'WIFI_DIRECT', 'BLE', 'LOCAL_HOTSPOT', 'REMOTE_CLOUD'];
+    }
+
+    // ---- Validation Blueprints ----
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.gender in ['UNSPECIFIED', 'FEMALE', 'MALE', 'PREFER_NOT_TO_SAY'] &&
+             isValidRole(data.rolePreference) &&
+             data.avatarIndex is int && data.avatarIndex >= 0 && data.avatarIndex <= 12 &&
+             data.themePreset in ['NEUTRAL', 'MASCULINE', 'FEMININE', 'CUSTOM'] &&
+             data.colorPalette in ['FOREST_GREEN', 'BLUE', 'PURPLE', 'ROSE', 'TEAL', 'CHARCOAL', 'IVORY', 'GOLD', 'CUSTOM'] &&
+             data.themeMode in ['SYSTEM', 'LIGHT', 'DARK'] &&
+             (!('customAccentHex' in data) || isValidHex(data.customAccentHex)) &&
+             (!('customBgHex' in data) || isValidHex(data.customBgHex)) &&
+             (data.fontScale is number && data.fontScale >= 0.85 && data.fontScale <= 1.35) &&
+             data.discreetNotifications is bool &&
+             data.notifyPartnerAdvance is bool &&
+             data.notifyResponse is bool &&
+             data.notifyWithdraw is bool &&
+             data.notifySync is bool &&
+             data.notifyWeeklyReport is bool &&
+             (!('activePairId' in data) || isValidId(data.activePairId)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPrivateNote(data) {
+      return data.targetType in ['ADVANCE', 'DAILY'] &&
+             isValidId(data.targetId) &&
+             data.content is string && data.content.size() <= 1000 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPairInvite(data) {
+      return data.creatorUid is string && data.creatorUid.size() >= 1 && data.creatorUid.size() <= 128 &&
+             data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 60 &&
+             isValidRole(data.creatorRole) &&
+             data.connectionMethod in ['QR_CODE', 'WIFI_DIRECT', 'BLE', 'LOCAL_HOTSPOT'] &&
+             data.status in ['OPEN', 'ACCEPTED', 'DECLINED', 'CANCELLED'] &&
+             (!('responderUid' in data) || (data.responderUid is string && data.responderUid.size() >= 1 && data.responderUid.size() <= 128)) &&
+             (!('responderName' in data) || (data.responderName is string && data.responderName.size() >= 1 && data.responderName.size() <= 60)) &&
+             (!('pairId' in data) || isValidId(data.pairId)) &&
+             data.expiresAtMillis is int && data.expiresAtMillis > 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPairConnection(data) {
+      return data.memberUids is list && data.memberUids.size() == 2 &&
+             data.memberUids[0] is string && data.memberUids[1] is string &&
+             data.memberUids[0] != data.memberUids[1] &&
+             data.partnerAUid is string && data.partnerAUid in data.memberUids &&
+             data.partnerBUid is string && data.partnerBUid in data.memberUids &&
+             data.partnerAUid != data.partnerBUid &&
+             data.partnerAName is string && data.partnerAName.size() >= 1 && data.partnerAName.size() <= 60 &&
+             data.partnerBName is string && data.partnerBName.size() >= 1 && data.partnerBName.size() <= 60 &&
+             isValidRole(data.partnerARole) &&
+             isValidRole(data.partnerBRole) &&
+             data.status in ['PENDING_APPROVAL', 'ACTIVE', 'DISCONNECTED', 'REVOKED'] &&
+             data.approvedByUids is list && data.approvedByUids.size() >= 1 && data.approvedByUids.size() <= 2 &&
+             data.approvedByUids[0] is string &&
+             isValidConnectionMethod(data.connectionMethod) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSharedAdvance(data) {
+      return isValidId(data.pairId) &&
+             data.memberUids is list && data.memberUids.size() == 2 &&
+             data.memberUids[0] is string && data.memberUids[1] is string &&
+             data.memberUids[0] != data.memberUids[1] &&
+             data.initiatorUid is string && data.initiatorUid in data.memberUids &&
+             data.receiverUid is string && data.receiverUid in data.memberUids &&
+             data.initiatorUid != data.receiverUid &&
+             data.initiatorName is string && data.initiatorName.size() >= 1 && data.initiatorName.size() <= 60 &&
+             data.receiverName is string && data.receiverName.size() >= 1 && data.receiverName.size() <= 60 &&
+             data.status in ['ADVANCED', 'ACCEPTED', 'DECLINED', 'PENDING', 'WITHDRAWN'] &&
+             (!('sharedNote' in data) || (data.sharedNote is string && data.sharedNote.size() <= 500)) &&
+             (!('responseExplanation' in data) || (data.responseExplanation is string && data.responseExplanation.size() <= 500)) &&
+             isValidDateIso(data.dateIso) &&
+             data.eventTimeMillis is int && data.eventTimeMillis > 0 &&
+             (!('responseTimeMillis' in data) || (data.responseTimeMillis is int && data.responseTimeMillis > 0)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidDailyActivity(data) {
+      return data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 60 &&
+             (!('pairId' in data) || isValidId(data.pairId)) &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 2 &&
+             data.memberUids[0] is string &&
+             data.ownerUid in data.memberUids &&
+             isValidDateIso(data.dateIso) &&
+             data.activityType in ['ADVANCED', 'NOT_INTERESTED', 'NO_ADVANCE', 'RECEIVED', 'ACCEPTED', 'DECLINED', 'PENDING'] &&
+             data.shareWithPartner is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // ---- /users/{userId} ----
+    match /users/{userId} {
+      allow get, list: if isSignedIn() && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'gender', 'rolePreference', 'avatarIndex', 'themePreset', 'colorPalette', 'themeMode', 'fontScale', 'discreetNotifications', 'notifyPartnerAdvance', 'notifyResponse', 'notifyWithdraw', 'notifySync', 'notifyWeeklyReport', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'gender', 'rolePreference', 'avatarIndex', 'themePreset', 'colorPalette', 'themeMode', 'customAccentHex', 'customBgHex', 'fontScale', 'discreetNotifications', 'notifyPartnerAdvance', 'notifyResponse', 'notifyWithdraw', 'notifySync', 'notifyWeeklyReport', 'activePairId', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'gender', 'rolePreference', 'avatarIndex', 'themePreset', 'colorPalette', 'themeMode', 'customAccentHex', 'customBgHex', 'fontScale', 'discreetNotifications', 'notifyPartnerAdvance', 'notifyResponse', 'notifyWithdraw', 'notifySync', 'notifyWeeklyReport', 'activePairId', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+      // ---- /users/{userId}/privateNotes/{noteId} (strictly owner-only) ----
+      match /privateNotes/{noteId} {
+        allow get, list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(noteId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll(['targetType', 'targetId', 'content', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['targetType', 'targetId', 'content', 'createdAt', 'updatedAt']) &&
+                         isValidPrivateNote(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidId(noteId) &&
+                         request.auth.uid == userId &&
+                         isValidPrivateNote(incoming()) &&
+                         incoming().targetType == existing().targetType &&
+                         incoming().targetId == existing().targetId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['content', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(noteId) && request.auth.uid == userId;
+      }
+    }
+
+    // ---- /pairInvites/{inviteCode} ----
+    match /pairInvites/{inviteCode} {
+      allow get: if isSignedIn() && isValidId(inviteCode);
+      allow list: if isSignedIn() && (resource.data.creatorUid == request.auth.uid || resource.data.responderUid == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+                       isValidId(inviteCode) &&
+                       incoming().creatorUid == request.auth.uid &&
+                       incoming().status == 'OPEN' &&
+                       incoming().keys().hasAll(['creatorUid', 'creatorName', 'creatorRole', 'connectionMethod', 'status', 'expiresAtMillis', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['creatorUid', 'creatorName', 'creatorRole', 'connectionMethod', 'status', 'expiresAtMillis', 'createdAt', 'updatedAt']) &&
+                       isValidPairInvite(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(inviteCode) &&
+                       isValidPairInvite(incoming()) &&
+                       incoming().creatorUid == existing().creatorUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Creator cancels or finalizes
+                         (request.auth.uid == existing().creatorUid &&
+                          existing().status == 'OPEN' &&
+                          incoming().status in ['CANCELLED', 'ACCEPTED', 'DECLINED'] &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'pairId', 'updatedAt'])) ||
+                         // Partner responds to an open invitation
+                         (request.auth.uid != existing().creatorUid &&
+                          existing().status == 'OPEN' &&
+                          incoming().responderUid == request.auth.uid &&
+                          incoming().status in ['ACCEPTED', 'DECLINED'] &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'responderUid', 'responderName', 'pairId', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(inviteCode) && existing().creatorUid == request.auth.uid;
+    }
+
+    // ---- /pairs/{pairId} ----
+    match /pairs/{pairId} {
+      allow get: if isSignedIn() && isValidId(pairId) && (request.auth.uid in resource.data.memberUids);
+      allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids);
+
+      allow create: if isSignedIn() &&
+                       isValidId(pairId) &&
+                       (request.auth.uid in incoming().memberUids) &&
+                       (request.auth.uid in incoming().approvedByUids) &&
+                       incoming().keys().hasAll(['memberUids', 'partnerAUid', 'partnerAName', 'partnerARole', 'partnerBUid', 'partnerBName', 'partnerBRole', 'status', 'approvedByUids', 'connectionMethod', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['memberUids', 'partnerAUid', 'partnerAName', 'partnerARole', 'partnerBUid', 'partnerBName', 'partnerBRole', 'status', 'approvedByUids', 'connectionMethod', 'createdAt', 'updatedAt']) &&
+                       isValidPairConnection(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(pairId) &&
+                       isValidPairConnection(incoming()) &&
+                       (request.auth.uid in existing().memberUids) &&
+                       incoming().memberUids == existing().memberUids &&
+                       incoming().partnerAUid == existing().partnerAUid &&
+                       incoming().partnerBUid == existing().partnerBUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Mutual approval step
+                         (existing().status == 'PENDING_APPROVAL' &&
+                          incoming().status in ['ACTIVE', 'DISCONNECTED', 'REVOKED'] &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedByUids', 'updatedAt'])) ||
+                         // Either partner disconnects or revokes access at any time
+                         (existing().status in ['PENDING_APPROVAL', 'ACTIVE'] &&
+                          incoming().status in ['DISCONNECTED', 'REVOKED'] &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                         // Either partner updates display metadata / role preference without altering identity
+                         (incoming().diff(existing()).affectedKeys().hasOnly(['partnerAName', 'partnerARole', 'partnerBName', 'partnerBRole', 'updatedAt']))
+                       );
+
+      allow delete: if false;
+    }
+
+    // ---- /advances/{advanceId} (Single authoritative record; no private notes) ----
+    match /advances/{advanceId} {
+      allow get: if isSignedIn() && isValidId(advanceId) && (request.auth.uid in resource.data.memberUids);
+      allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids);
+
+      allow create: if isSignedIn() &&
+                       isValidId(advanceId) &&
+                       incoming().initiatorUid == request.auth.uid &&
+                       incoming().status in ['ADVANCED', 'PENDING'] &&
+                       incoming().keys().hasAll(['pairId', 'memberUids', 'initiatorUid', 'initiatorName', 'receiverUid', 'receiverName', 'status', 'dateIso', 'eventTimeMillis', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['pairId', 'memberUids', 'initiatorUid', 'initiatorName', 'receiverUid', 'receiverName', 'status', 'sharedNote', 'responseExplanation', 'dateIso', 'eventTimeMillis', 'responseTimeMillis', 'createdAt', 'updatedAt']) &&
+                       isValidSharedAdvance(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(advanceId) &&
+                       isValidSharedAdvance(incoming()) &&
+                       (request.auth.uid in existing().memberUids) &&
+                       incoming().pairId == existing().pairId &&
+                       incoming().memberUids == existing().memberUids &&
+                       incoming().initiatorUid == existing().initiatorUid &&
+                       incoming().receiverUid == existing().receiverUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       existing().status != 'WITHDRAWN' &&
+                       (
+                         // Receiver responds (Accept, Decline, or leave Pending with optional explanation)
+                         (request.auth.uid == existing().receiverUid &&
+                          incoming().status in ['ACCEPTED', 'DECLINED', 'PENDING', 'WITHDRAWN'] &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'responseExplanation', 'responseTimeMillis', 'updatedAt'])) ||
+                         // Initiator withdraws advance at any time (even accepted -> consent can always be withdrawn)
+                         (request.auth.uid == existing().initiatorUid &&
+                          incoming().status == 'WITHDRAWN' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'responseExplanation', 'responseTimeMillis', 'updatedAt'])) ||
+                         // Initiator updates optional shared note or date before terminal withdrawal
+                         (request.auth.uid == existing().initiatorUid &&
+                          incoming().status == existing().status &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['sharedNote', 'dateIso', 'updatedAt']))
+                       );
+
+      allow delete: if false;
+    }
+
+    // ---- /dailyActivities/{activityId} ----
+    match /dailyActivities/{activityId} {
+      allow get: if isSignedIn() && isValidId(activityId) &&
+                    (resource.data.ownerUid == request.auth.uid || (resource.data.shareWithPartner == true && request.auth.uid in resource.data.memberUids));
+      allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids);
+
+      allow create: if isSignedIn() &&
+                       isValidId(activityId) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().keys().hasAll(['ownerUid', 'ownerName', 'memberUids', 'dateIso', 'activityType', 'shareWithPartner', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['ownerUid', 'ownerName', 'pairId', 'memberUids', 'dateIso', 'activityType', 'shareWithPartner', 'createdAt', 'updatedAt']) &&
+                       (incoming().shareWithPartner == true || incoming().memberUids.size() == 1) &&
+                       isValidDailyActivity(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(activityId) &&
+                       isValidDailyActivity(incoming()) &&
+                       existing().ownerUid == request.auth.uid &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       (incoming().shareWithPartner == true || incoming().memberUids.size() == 1) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['activityType', 'shareWithPartner', 'memberUids', 'pairId', 'dateIso', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(activityId) && existing().ownerUid == request.auth.uid;
+    }
+  }
+}

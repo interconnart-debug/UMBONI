@@ -1,0 +1,166 @@
+package com.example
+
+import com.example.data.connectivity.QrCodeGenerator
+import com.example.data.export.OoxmlReportExporter
+import com.example.data.export.ReportAnalytics
+import com.example.data.local.AdvanceEntity
+import com.example.data.local.DailyActivityEntity
+import com.example.data.model.AdvanceStatus
+import com.example.data.model.DailyActivityType
+import com.example.data.model.ReportPeriod
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.time.LocalDate
+import java.util.zip.ZipInputStream
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class UmboniCoreTest {
+
+    private fun makeAdvance(
+        id: String,
+        initiatorUid: String,
+        initiatorName: String,
+        receiverUid: String,
+        receiverName: String,
+        status: AdvanceStatus,
+        dateIso: String = "2026-12-24",
+        sharedNote: String? = null,
+        privateNote: String? = null
+    ) = AdvanceEntity(
+        recordId = id,
+        pairId = "pair_1",
+        initiatorUid = initiatorUid,
+        initiatorName = initiatorName,
+        receiverUid = receiverUid,
+        receiverName = receiverName,
+        status = status.name,
+        sharedNote = sharedNote,
+        privateNote = privateNote,
+        responseExplanation = null,
+        dateIso = dateIso,
+        eventTimeMillis = System.currentTimeMillis(),
+        responseTimeMillis = null,
+        updatedAtMillis = System.currentTimeMillis(),
+        syncStatus = "SYNCED",
+        lastSyncedAtMillis = System.currentTimeMillis()
+    )
+
+    @Test
+    fun `TEST 1 to 7 and 14 - two-way advances deduplicated by unique recordId`() {
+        val aToB = makeAdvance("adv_1", "uid_a", "Alex", "uid_b", "Sam", AdvanceStatus.ACCEPTED, "2026-12-20", privateNote = "TOP_SECRET_A")
+        val aToBDuplicate = aToB.copy() // Simulate mirror arrival from two-way sync
+        val aToBDeclined = makeAdvance("adv_2", "uid_a", "Alex", "uid_b", "Sam", AdvanceStatus.DECLINED, "2026-12-21")
+        val bToAAccepted = makeAdvance("adv_3", "uid_b", "Sam", "uid_a", "Alex", AdvanceStatus.ACCEPTED, "2026-12-22")
+        val bToADeclined = makeAdvance("adv_4", "uid_b", "Sam", "uid_a", "Alex", AdvanceStatus.DECLINED, "2026-12-23")
+        val aPending = makeAdvance("adv_5", "uid_a", "Alex", "uid_b", "Sam", AdvanceStatus.PENDING, "2026-12-24")
+        val bWithdrawn = makeAdvance("adv_6", "uid_b", "Sam", "uid_a", "Alex", AdvanceStatus.WITHDRAWN, "2026-12-24")
+
+        val daily = listOf(
+            DailyActivityEntity(
+                recordId = "d_1",
+                pairId = null,
+                ownerUid = "uid_a",
+                ownerName = "Alex",
+                dateIso = "2026-12-19",
+                activityType = DailyActivityType.NOT_INTERESTED.name,
+                shareWithPartner = false,
+                privateNote = "PRIVATE_DAILY_NOTE",
+                updatedAtMillis = 1L,
+                syncStatus = "LOCAL_ONLY"
+            )
+        )
+
+        val summary = ReportAnalytics.buildSummary(
+            period = ReportPeriod.WEEKLY,
+            anchorDate = LocalDate.of(2026, 12, 24),
+            myUid = "uid_a",
+            myName = "Alex",
+            partnerUid = "uid_b",
+            partnerName = "Sam",
+            advances = listOf(aToB, aToBDuplicate, aToBDeclined, bToAAccepted, bToADeclined, aPending, bWithdrawn),
+            dailyActivities = daily
+        )
+
+        assertEquals(6, summary.totalUniqueAdvances) // Duplicate adv_1 NOT double counted!
+        assertEquals(3, summary.initiatedByA)
+        assertEquals(3, summary.initiatedByB)
+        assertEquals(3, summary.receivedByA)
+        assertEquals(3, summary.receivedByB)
+        assertEquals(2, summary.totalAccepted)
+        assertEquals(2, summary.totalDeclined)
+        assertEquals(1, summary.totalPending)
+        assertEquals(1, summary.totalWithdrawn)
+        assertEquals(1, summary.notInterestedDays)
+        assertEquals(50.0, summary.overallAcceptancePercent, 0.01)
+    }
+
+    @Test
+    fun `TEST 15 and 17 - docx and xlsx exports produce valid ZIPs and exclude private notes`() {
+        val adv = makeAdvance(
+            id = "adv_priv_test",
+            initiatorUid = "uid_a",
+            initiatorName = "Alex",
+            receiverUid = "uid_b",
+            receiverName = "Sam",
+            status = AdvanceStatus.ACCEPTED,
+            sharedNote = "Shared evening note",
+            privateNote = "DO_NOT_LEAK_PRIVATE_NOTE"
+        )
+        val summary = ReportAnalytics.buildSummary(
+            period = ReportPeriod.MONTHLY,
+            anchorDate = LocalDate.of(2026, 12, 24),
+            myUid = "uid_a",
+            myName = "Alex",
+            partnerUid = "uid_b",
+            partnerName = "Sam",
+            advances = listOf(adv),
+            dailyActivities = emptyList()
+        )
+
+        val docxOut = ByteArrayOutputStream()
+        OoxmlReportExporter.writeDocx(summary, docxOut)
+        val docxContents = readZipEntries(docxOut.toByteArray())
+        assertTrue(docxContents.containsKey("word/document.xml"))
+        assertTrue(docxContents["word/document.xml"]!!.contains("Shared evening note"))
+        assertFalse(docxContents["word/document.xml"]!!.contains("DO_NOT_LEAK_PRIVATE_NOTE"))
+
+        val xlsxOut = ByteArrayOutputStream()
+        OoxmlReportExporter.writeXlsx(summary, xlsxOut)
+        val xlsxContents = readZipEntries(xlsxOut.toByteArray())
+        assertTrue(xlsxContents.containsKey("xl/worksheets/sheet1.xml"))
+        assertTrue(xlsxContents["xl/worksheets/sheet1.xml"]!!.contains("Shared evening note"))
+        assertFalse(xlsxContents["xl/worksheets/sheet1.xml"]!!.contains("DO_NOT_LEAK_PRIVATE_NOTE"))
+    }
+
+    @Test
+    fun `QR code generator produces valid square matrix with finder patterns`() {
+        val matrix = QrCodeGenerator.encode("UMBONI|UMB-8K4P-29QR")
+        assertTrue(matrix.size >= 21)
+        assertEquals(matrix.size, matrix[0].size)
+        // Top-left finder corner must be dark
+        assertTrue(matrix[0][0])
+        assertTrue(matrix[6][6])
+        // Center of top-left finder (3,3) must be dark
+        assertTrue(matrix[3][3])
+    }
+
+    private fun readZipEntries(bytes: ByteArray): Map<String, String> {
+        val result = mutableMapOf<String, String>()
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                result[entry.name] = String(zis.readBytes(), Charsets.UTF_8)
+                entry = zis.nextEntry
+            }
+        }
+        return result
+    }
+}

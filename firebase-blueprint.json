@@ -1,0 +1,149 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile and independent device personalization settings.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the profile owner." },
+        "displayName": { "type": "string", "description": "User chosen display name." },
+        "gender": { "type": "string", "enum": ["UNSPECIFIED", "FEMALE", "MALE", "PREFER_NOT_TO_SAY"], "description": "Optional gender for personalization only; never affects permissions." },
+        "rolePreference": { "type": "string", "enum": ["INITIATOR", "RECEIVER"], "description": "Default installation dashboard presentation; never restricts initiation or response rights." },
+        "avatarIndex": { "type": "integer", "description": "Index of avatar emblem." },
+        "themePreset": { "type": "string", "enum": ["NEUTRAL", "MASCULINE", "FEMININE", "CUSTOM"] },
+        "colorPalette": { "type": "string", "enum": ["FOREST_GREEN", "BLUE", "PURPLE", "ROSE", "TEAL", "CHARCOAL", "IVORY", "GOLD", "CUSTOM"] },
+        "themeMode": { "type": "string", "enum": ["SYSTEM", "LIGHT", "DARK"] },
+        "customAccentHex": { "type": "string", "description": "Optional #RRGGBB custom accent hex." },
+        "customBgHex": { "type": "string", "description": "Optional #RRGGBB custom background hex." },
+        "fontScale": { "type": "number", "description": "Accessibility font scale factor between 0.85 and 1.35." },
+        "discreetNotifications": { "type": "boolean" },
+        "notifyPartnerAdvance": { "type": "boolean" },
+        "notifyResponse": { "type": "boolean" },
+        "notifyWithdraw": { "type": "boolean" },
+        "notifySync": { "type": "boolean" },
+        "notifyWeeklyReport": { "type": "boolean" },
+        "activePairId": { "type": "string", "description": "Optional ID of currently active relationship pair." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Set with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Set with FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "displayName", "gender", "rolePreference", "avatarIndex", "themePreset", "colorPalette", "themeMode", "fontScale", "discreetNotifications", "notifyPartnerAdvance", "notifyResponse", "notifyWithdraw", "notifySync", "notifyWeeklyReport", "createdAt", "updatedAt"]
+    },
+    "PairInvite": {
+      "title": "PairInvite",
+      "description": "Short-lived revocable invitation code / QR payload containing no permanent passwords.",
+      "type": "object",
+      "properties": {
+        "creatorUid": { "type": "string" },
+        "creatorName": { "type": "string" },
+        "creatorRole": { "type": "string", "enum": ["INITIATOR", "RECEIVER"] },
+        "connectionMethod": { "type": "string", "enum": ["QR_CODE", "WIFI_DIRECT", "BLE", "LOCAL_HOTSPOT"] },
+        "status": { "type": "string", "enum": ["OPEN", "ACCEPTED", "DECLINED", "CANCELLED"] },
+        "responderUid": { "type": "string" },
+        "responderName": { "type": "string" },
+        "pairId": { "type": "string" },
+        "expiresAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Set with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Set with FieldValue.serverTimestamp()." }
+      },
+      "required": ["creatorUid", "creatorName", "creatorRole", "connectionMethod", "status", "expiresAtMillis", "createdAt", "updatedAt"]
+    },
+    "PairConnection": {
+      "title": "PairConnection",
+      "description": "Mutually consented link between two equal UMBONI accounts.",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array", "description": "Exactly two member UIDs." },
+        "partnerAUid": { "type": "string" },
+        "partnerAName": { "type": "string" },
+        "partnerARole": { "type": "string", "enum": ["INITIATOR", "RECEIVER"] },
+        "partnerBUid": { "type": "string" },
+        "partnerBName": { "type": "string" },
+        "partnerBRole": { "type": "string", "enum": ["INITIATOR", "RECEIVER"] },
+        "status": { "type": "string", "enum": ["PENDING_APPROVAL", "ACTIVE", "DISCONNECTED", "REVOKED"] },
+        "approvedByUids": { "type": "array", "description": "UIDs that voluntarily approved pairing (up to 2)." },
+        "connectionMethod": { "type": "string", "enum": ["QR_CODE", "WIFI_DIRECT", "BLE", "LOCAL_HOTSPOT", "REMOTE_CLOUD"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Set with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Set with FieldValue.serverTimestamp()." }
+      },
+      "required": ["memberUids", "partnerAUid", "partnerAName", "partnerARole", "partnerBUid", "partnerBName", "partnerBRole", "status", "approvedByUids", "connectionMethod", "createdAt", "updatedAt"]
+    },
+    "SharedAdvance": {
+      "title": "SharedAdvance",
+      "description": "Single authoritative two-way advance record. Private notes are strictly excluded and stored separately under users/{uid}/privateNotes.",
+      "type": "object",
+      "properties": {
+        "pairId": { "type": "string" },
+        "memberUids": { "type": "array", "description": "Denormalized [initiatorUid, receiverUid] for zero-get security checks." },
+        "initiatorUid": { "type": "string" },
+        "initiatorName": { "type": "string" },
+        "receiverUid": { "type": "string" },
+        "receiverName": { "type": "string" },
+        "status": { "type": "string", "enum": ["ADVANCED", "ACCEPTED", "DECLINED", "PENDING", "WITHDRAWN"] },
+        "sharedNote": { "type": "string" },
+        "responseExplanation": { "type": "string" },
+        "dateIso": { "type": "string", "description": "YYYY-MM-DD local calendar date." },
+        "eventTimeMillis": { "type": "integer" },
+        "responseTimeMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Set with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Set with FieldValue.serverTimestamp()." }
+      },
+      "required": ["pairId", "memberUids", "initiatorUid", "initiatorName", "receiverUid", "receiverName", "status", "dateIso", "eventTimeMillis", "createdAt", "updatedAt"]
+    },
+    "DailyActivity": {
+      "title": "DailyActivity",
+      "description": "Individual daily activity entry separate from shared advance transactions.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "ownerName": { "type": "string" },
+        "pairId": { "type": "string" },
+        "memberUids": { "type": "array", "description": "[ownerUid] when private, [ownerUid, partnerUid] when shareWithPartner is true." },
+        "dateIso": { "type": "string" },
+        "activityType": { "type": "string", "enum": ["ADVANCED", "NOT_INTERESTED", "NO_ADVANCE", "RECEIVED", "ACCEPTED", "DECLINED", "PENDING"] },
+        "shareWithPartner": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Set with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Set with FieldValue.serverTimestamp()." }
+      },
+      "required": ["ownerUid", "ownerName", "memberUids", "dateIso", "activityType", "shareWithPartner", "createdAt", "updatedAt"]
+    },
+    "PrivateNote": {
+      "title": "PrivateNote",
+      "description": "Strictly owner-only private note attached to an advance or daily activity.",
+      "type": "object",
+      "properties": {
+        "targetType": { "type": "string", "enum": ["ADVANCE", "DAILY"] },
+        "targetId": { "type": "string" },
+        "content": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Set with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Set with FieldValue.serverTimestamp()." }
+      },
+      "required": ["targetType", "targetId", "content", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and theme/notification preferences."
+    },
+    "/users/{userId}/privateNotes/{noteId}": {
+      "schema": { "$ref": "#/entities/PrivateNote" },
+      "description": "Owner-only private notes never visible to partner or shared reports."
+    },
+    "/pairInvites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/PairInvite" },
+      "description": "Short-lived revocable QR/invitation codes."
+    },
+    "/pairs/{pairId}": {
+      "schema": { "$ref": "#/entities/PairConnection" },
+      "description": "Mutually approved relationship connections."
+    },
+    "/advances/{advanceId}": {
+      "schema": { "$ref": "#/entities/SharedAdvance" },
+      "description": "Single-ID authoritative shared advance transactions."
+    },
+    "/dailyActivities/{activityId}": {
+      "schema": { "$ref": "#/entities/DailyActivity" },
+      "description": "Individual daily activity logs respecting sharing permissions."
+    }
+  }
+}
