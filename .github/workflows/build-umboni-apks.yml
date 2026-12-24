@@ -22,17 +22,19 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Decode signing keystore from GitHub Secrets
+      - name: Decode and validate release signing keystore from GitHub Secrets
         env:
           KEYSTORE_BASE64: ${{ secrets.UMBONI_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.UMBONI_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.UMBONI_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
-          else
-            keytool -genkeypair -v -keystore my-upload-key.jks -alias upload \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass android -keypass android -dname "CN=UMBONI,O=UMBONI,C=US"
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Missing required GitHub Secrets for signed release builds: UMBONI_KEYSTORE_BASE64, UMBONI_STORE_PASSWORD, and UMBONI_KEY_PASSWORD (key alias 'upload'). Refusing to substitute a newly generated unrelated signing key."
+            exit 1
           fi
+          echo "$KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+          keytool -list -keystore my-upload-key.jks -alias upload -storepass "$STORE_PASSWORD" >/dev/null
 
       - name: Build UMBONI-INITIATOR.apk (com.umboni.initiator)
         env:

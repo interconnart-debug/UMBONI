@@ -1,138 +1,331 @@
-name: Publish Umboni Initiator 1.1 & Umboni Receiver 1.1 Releases
+name: Build, Verify & Publish Umboni 1.1 Dual APKs
 
 on:
   push:
     branches:
       - main
       - master
-    paths:
-      - "apk-distribution/UMBONI-INITIATOR.apk"
-      - "apk-distribution/UMBONI-INITIATOR.apk.sha256"
-      - "apk-distribution/UMBONI-RECEIVER.apk"
-      - "apk-distribution/UMBONI-RECEIVER.apk.sha256"
-      - ".github/workflows/publish-apk.yml"
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: umboni-dual-apk-release
+  cancel-in-progress: false
+
 jobs:
-  publish-dual-releases:
+  build-verify-publish:
     runs-on: ubuntu-latest
+    env:
+      INIT_TAG: umboni-initiator-v1.1
+      INIT_TITLE: Umboni Initiator 1.1
+      INIT_APP_ID: com.umboni.initiator
+      INIT_ASSET: UMBONI-INITIATOR.apk
+      RECV_TAG: umboni-receiver-v1.1
+      RECV_TITLE: Umboni Receiver 1.1
+      RECV_APP_ID: com.umboni.receiver
+      RECV_ASSET: UMBONI-RECEIVER.apk
+      EXPECTED_VERSION_NAME: "1.1"
+      EXPECTED_VERSION_CODE: "2"
+      MAX_APK_BYTES: "25000000"
+
     steps:
-      - name: Checkout repository
+      - name: 1. Checkout latest repository source code
         uses: actions/checkout@v4
 
-      - name: Validate precompiled APKs and checksums
-        id: validate
+      - name: 2. Install and configure JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: 3. Install and configure Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK Platform 37 & Build Tools
         run: |
           set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "build-tools;37.0.0"
+          sdkmanager "platforms;android-37.0" || sdkmanager "platforms;android-37"
+          echo "Installed SDK platforms:"
+          ls -la "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/platforms"
+          echo "Installed build-tools:"
+          ls -la "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools"
 
-          validate_apk() {
+      - name: 4. Configure Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Validate project signing configuration (never generate a substitute key)
+        id: signing
+        env:
+          UMBONI_KEYSTORE_BASE64: ${{ secrets.UMBONI_KEYSTORE_BASE64 }}
+          UMBONI_STORE_PASSWORD: ${{ secrets.UMBONI_STORE_PASSWORD }}
+          UMBONI_KEY_PASSWORD: ${{ secrets.UMBONI_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "$UMBONI_KEYSTORE_BASE64" ] && [ -n "$UMBONI_STORE_PASSWORD" ] && [ -n "$UMBONI_KEY_PASSWORD" ]; then
+            echo "Release signing secrets detected — verifying release keystore."
+            echo "$UMBONI_KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+            keytool -list -keystore my-upload-key.jks -alias upload -storepass "$UMBONI_STORE_PASSWORD" >/dev/null
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+            echo "gradle_task=assembleRelease" >> "$GITHUB_OUTPUT"
+            echo "apk_subpath=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
+          elif [ -f "debug.keystore.base64" ] && [ -s "debug.keystore.base64" ]; then
+            echo "::warning::Release signing secrets (UMBONI_KEYSTORE_BASE64, UMBONI_STORE_PASSWORD, UMBONI_KEY_PASSWORD) are not configured. Falling back to the existing verified project keystore (debug.keystore.base64) so the signing identity stays consistent (SHA-1 c48c5012f03d9bae02c50d2fe4969ffbe95946f6)."
+            base64 -d debug.keystore.base64 > debug.keystore
+            keytool -list -keystore debug.keystore -alias androiddebugkey -storepass android >/dev/null
+            echo "mode=debug-existing-project-key" >> "$GITHUB_OUTPUT"
+            echo "gradle_task=assembleDebug" >> "$GITHUB_OUTPUT"
+            echo "apk_subpath=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Missing required signing configuration. Add GitHub Secrets UMBONI_KEYSTORE_BASE64, UMBONI_STORE_PASSWORD, and UMBONI_KEY_PASSWORD (alias 'upload'), or ensure debug.keystore.base64 is present in the repository. Refusing to substitute a newly generated unrelated key."
+            exit 1
+          fi
+
+      - name: 5. Build Umboni Initiator 1.1 APK
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.UMBONI_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.UMBONI_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          rm -rf app/build/generated/res/process*GoogleServices
+          ./gradlew ":app:${{ steps.signing.outputs.gradle_task }}" -PumboniVariant=initiator --stacktrace
+          APK_SRC="${{ steps.signing.outputs.apk_subpath }}"
+          if [ ! -f "$APK_SRC" ] || [ ! -s "$APK_SRC" ]; then
+            echo "::error::Expected Initiator APK missing or empty at $APK_SRC"
+            exit 1
+          fi
+          mkdir -p dist-apks
+          cp "$APK_SRC" "dist-apks/${INIT_ASSET}"
+
+      - name: 6. Build Umboni Receiver 1.1 APK
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.UMBONI_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.UMBONI_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          rm -rf app/build/generated/res/process*GoogleServices
+          ./gradlew ":app:${{ steps.signing.outputs.gradle_task }}" -PumboniVariant=receiver --stacktrace
+          APK_SRC="${{ steps.signing.outputs.apk_subpath }}"
+          if [ ! -f "$APK_SRC" ] || [ ! -s "$APK_SRC" ]; then
+            echo "::error::Expected Receiver APK missing or empty at $APK_SRC"
+            exit 1
+          fi
+          cp "$APK_SRC" "dist-apks/${RECV_ASSET}"
+
+      - name: 7 & 8. Verify package IDs, versions, signatures, sizes, and SHA-256 checksums
+        id: verify
+        run: |
+          set -euo pipefail
+          SDK_DIR="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          BT_DIR=$(ls -d "${SDK_DIR}/build-tools/"* | sort -V | tail -n 1)
+          AAPT2="${BT_DIR}/aapt2"
+          APKSIGNER="${BT_DIR}/apksigner"
+
+          verify_one() {
             local file="$1"
-            local sha_file="${file}.sha256"
-            local prefix="$2"
+            local expected_pkg="$2"
+            local expected_label="$3"
+            local prefix="$4"
+            local path="dist-apks/${file}"
 
-            if [ ! -f "apk-distribution/$file" ] || [ ! -s "apk-distribution/$file" ]; then
-              echo "::error::Missing or empty APK at apk-distribution/$file"
+            echo "=== Verifying ${file} ==="
+            if [ ! -f "$path" ] || [ ! -s "$path" ]; then
+              echo "::error::Missing or empty APK: $path"
               exit 1
             fi
 
-            if [ ! -f "apk-distribution/$sha_file" ] || [ ! -s "apk-distribution/$sha_file" ]; then
-              echo "::error::Missing or empty checksum file at apk-distribution/$sha_file"
+            unzip -tq "$path"
+
+            local badging pkg ver_code ver_name label
+            badging=$("$AAPT2" dump badging "$path")
+            echo "$badging" | grep -E '^(package:|application-label:|launchable-activity:)'
+
+            pkg=$(echo "$badging" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+            ver_code=$(echo "$badging" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" | head -n 1)
+            ver_name=$(echo "$badging" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n 1)
+            label=$(echo "$badging" | sed -n "s/^application-label:'\([^']*\)'.*/\1/p")
+
+            if [ "$pkg" != "$expected_pkg" ]; then
+              echo "::error::Package ID mismatch for $file: expected '$expected_pkg', got '$pkg'"
+              exit 1
+            fi
+            if [ "$ver_code" != "$EXPECTED_VERSION_CODE" ] || [ "$ver_name" != "$EXPECTED_VERSION_NAME" ]; then
+              echo "::error::Version mismatch for $file: expected ${EXPECTED_VERSION_NAME} (${EXPECTED_VERSION_CODE}), got ${ver_name} (${ver_code})"
+              exit 1
+            fi
+            if [ "$label" != "$expected_label" ]; then
+              echo "::error::App label mismatch for $file: expected '$expected_label', got '$label'"
               exit 1
             fi
 
-            (cd apk-distribution && sha256sum -c "$sha_file")
-            unzip -tq "apk-distribution/$file"
+            "$APKSIGNER" verify --verbose --print-certs "$path"
 
-            local sha size_bytes size_human
-            sha=$(sha256sum "apk-distribution/$file" | awk '{print $1}')
-            size_bytes=$(stat -c%s "apk-distribution/$file")
-            size_human=$(du -h "apk-distribution/$file" | awk '{print $1}')
-
-            if [ "$size_bytes" -ge 25000000 ]; then
-              echo "::error::$file exceeds 25 MB (${size_bytes} bytes)"
+            local size_bytes size_human sha cert_sha1
+            size_bytes=$(stat -c%s "$path")
+            size_human=$(du -h "$path" | awk '{print $1}')
+            if [ "$size_bytes" -ge "$MAX_APK_BYTES" ]; then
+              echo "::error::APK size check failed for $file: ${size_bytes} bytes >= ${MAX_APK_BYTES} bytes"
               exit 1
             fi
+
+            (cd dist-apks && sha256sum "$file" > "${file}.sha256" && sha256sum -c "${file}.sha256")
+            sha=$(awk '{print $1}' "dist-apks/${file}.sha256")
+            cert_sha1=$("$APKSIGNER" verify --print-certs "$path" | sed -n 's/.*SHA-1 digest: \([0-9a-f]*\).*/\1/p' | head -n 1)
 
             echo "${prefix}_sha=${sha}" >> "$GITHUB_OUTPUT"
             echo "${prefix}_size_bytes=${size_bytes}" >> "$GITHUB_OUTPUT"
             echo "${prefix}_size_human=${size_human}" >> "$GITHUB_OUTPUT"
+            echo "${prefix}_cert_sha1=${cert_sha1}" >> "$GITHUB_OUTPUT"
           }
 
-          validate_apk "UMBONI-INITIATOR.apk" "init"
-          validate_apk "UMBONI-RECEIVER.apk" "recv"
+          verify_one "$INIT_ASSET" "$INIT_APP_ID" "UMBONI Initiator" "init"
+          verify_one "$RECV_ASSET" "$RECV_APP_ID" "UMBONI Receiver" "recv"
 
-          if [ "$(sha256sum apk-distribution/UMBONI-INITIATOR.apk | awk '{print $1}')" = "$(sha256sum apk-distribution/UMBONI-RECEIVER.apk | awk '{print $1}')" ]; then
-            echo "::error::UMBONI-INITIATOR.apk and UMBONI-RECEIVER.apk have identical checksums"
+          INIT_SHA=$(awk '{print $1}' "dist-apks/${INIT_ASSET}.sha256")
+          RECV_SHA=$(awk '{print $1}' "dist-apks/${RECV_ASSET}.sha256")
+          if [ "$INIT_SHA" = "$RECV_SHA" ]; then
+            echo "::error::Initiator and Receiver APKs produced identical checksums!"
             exit 1
           fi
 
-      - name: Publish Umboni Initiator 1.1 release
+      - name: 9a. Upload UMBONI-INITIATOR.apk as GitHub Actions artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: UMBONI-INITIATOR-1.1
+          if-no-files-found: error
+          path: |
+            dist-apks/UMBONI-INITIATOR.apk
+            dist-apks/UMBONI-INITIATOR.apk.sha256
+
+      - name: 9b. Upload UMBONI-RECEIVER.apk as GitHub Actions artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: UMBONI-RECEIVER-1.1
+          if-no-files-found: error
+          path: |
+            dist-apks/UMBONI-RECEIVER.apk
+            dist-apks/UMBONI-RECEIVER.apk.sha256
+
+      - name: 10 & 11a. Create or update Umboni Initiator 1.1 release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="umboni-initiator-v1.1"
-          TITLE="Umboni Initiator 1.1"
-          ASSET="apk-distribution/UMBONI-INITIATOR.apk"
-          SHA_ASSET="apk-distribution/UMBONI-INITIATOR.apk.sha256"
-          SHA="${{ steps.validate.outputs.init_sha }}"
-          SIZE_HUMAN="${{ steps.validate.outputs.init_size_human }}"
-          SIZE_BYTES="${{ steps.validate.outputs.init_size_bytes }}"
-          NOTES=$(printf '# Umboni Initiator 1.1\n\nIndependent Android APK installation for **UMBONI Initiator** (`versionName 1.1`, `versionCode 2`).\n\n- **Package ID:** `com.umboni.initiator`\n- **Launcher Label:** `UMBONI Initiator`\n- **Default Dashboard Role:** `INITIATOR` (equal rights; gender-neutral)\n- **Asset:** `UMBONI-INITIATOR.apk`\n- **Size:** %s (%s bytes — under 25 MB)\n- **SHA-256:** `%s`\n- **Direct Download:** https://github.com/%s/releases/download/%s/UMBONI-INITIATOR.apk\n\n## Changes in 1.1\n- Optimized APK size to under 25 MB (removed 84 MB `material-icons-extended`, replaced with exact 31-icon vector subset, compressed drawables, replaced Coil with native Compose `Image`)\n- Distinct `applicationId`, launcher label, and default dashboard role per APK\n- Full shared two-way UMBONI features: equal rights to initiate/receive/accept/decline/pending/withdraw, indefinite calendar, owner-only private notes, 4 pairing methods (QR/Wi-Fi Direct/Hotspot/BLE), offline Room queue + Firestore sync, Word `.docx` & Excel `.xlsx` reports, customizable themes, discreet notifications, PIN/biometric lock\n' "$SIZE_HUMAN" "$SIZE_BYTES" "$SHA" "$GITHUB_REPOSITORY" "$TAG")
+          SHA="${{ steps.verify.outputs.init_sha }}"
+          SIZE_BYTES="${{ steps.verify.outputs.init_size_bytes }}"
+          SIZE_HUMAN="${{ steps.verify.outputs.init_size_human }}"
+          CERT_SHA1="${{ steps.verify.outputs.init_cert_sha1 }}"
+          SIGN_MODE="${{ steps.signing.outputs.mode }}"
+          NOTES=$(printf '# %s\n\nIndependent Android APK for **UMBONI Initiator** (`versionName 1.1`, `versionCode 2`).\n\n- **Package ID:** `%s`\n- **Launcher Label:** `UMBONI Initiator`\n- **Default Dashboard Role:** `INITIATOR` (equal rights; gender-neutral)\n- **Asset:** `%s`\n- **Size:** %s (%s bytes)\n- **SHA-256:** `%s`\n- **Signing Mode:** `%s`\n- **Signer SHA-1:** `%s`\n- **Direct Download:** https://github.com/%s/releases/download/%s/%s\n\n## Shared Features\n- Equal two-way rights to initiate, receive, accept, decline, leave pending, and withdraw advances\n- Indefinite calendar, daily activity logs, and owner-only private notes\n- 4 pairing methods (QR, Wi-Fi Direct, Hotspot, BLE)\n- Offline Room queue + Firebase Firestore sync & Google Sign-In\n- Word (`.docx`) and Excel (`.xlsx`) reports, themes, discreet notifications, PIN/biometric lock\n' "$INIT_TITLE" "$INIT_APP_ID" "$INIT_ASSET" "$SIZE_HUMAN" "$SIZE_BYTES" "$SHA" "$SIGN_MODE" "$CERT_SHA1" "$GITHUB_REPOSITORY" "$INIT_TAG" "$INIT_ASSET")
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$ASSET" "$SHA_ASSET" --clobber
-            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest=false
+          if gh release view "$INIT_TAG" >/dev/null 2>&1; then
+            echo "Updating existing release ${INIT_TAG}"
+            gh release upload "$INIT_TAG" "dist-apks/${INIT_ASSET}" "dist-apks/${INIT_ASSET}.sha256" --clobber
+            gh release edit "$INIT_TAG" --title "$INIT_TITLE" --notes "$NOTES" --latest=false
           else
-            gh release create "$TAG" "$ASSET" "$SHA_ASSET" \
-              --title "$TITLE" \
+            echo "Creating new release ${INIT_TAG}"
+            gh release create "$INIT_TAG" "dist-apks/${INIT_ASSET}" "dist-apks/${INIT_ASSET}.sha256" \
+              --title "$INIT_TITLE" \
               --notes "$NOTES" \
               --target "$GITHUB_SHA" \
               --latest=false
           fi
 
-      - name: Publish Umboni Receiver 1.1 release
+      - name: 10 & 11b. Create or update Umboni Receiver 1.1 release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="umboni-receiver-v1.1"
-          TITLE="Umboni Receiver 1.1"
-          ASSET="apk-distribution/UMBONI-RECEIVER.apk"
-          SHA_ASSET="apk-distribution/UMBONI-RECEIVER.apk.sha256"
-          SHA="${{ steps.validate.outputs.recv_sha }}"
-          SIZE_HUMAN="${{ steps.validate.outputs.recv_size_human }}"
-          SIZE_BYTES="${{ steps.validate.outputs.recv_size_bytes }}"
-          NOTES=$(printf '# Umboni Receiver 1.1\n\nIndependent Android APK installation for **UMBONI Receiver** (`versionName 1.1`, `versionCode 2`).\n\n- **Package ID:** `com.umboni.receiver`\n- **Launcher Label:** `UMBONI Receiver`\n- **Default Dashboard Role:** `RECEIVER` (equal rights; gender-neutral)\n- **Asset:** `UMBONI-RECEIVER.apk`\n- **Size:** %s (%s bytes — under 25 MB)\n- **SHA-256:** `%s`\n- **Direct Download:** https://github.com/%s/releases/download/%s/UMBONI-RECEIVER.apk\n\n## Changes in 1.1\n- Optimized APK size to under 25 MB (removed 84 MB `material-icons-extended`, replaced with exact 31-icon vector subset, compressed drawables, replaced Coil with native Compose `Image`)\n- Distinct `applicationId`, launcher label, and default dashboard role per APK\n- Full shared two-way UMBONI features: equal rights to receive/accept/decline/pending/withdraw/initiate, indefinite calendar, owner-only private notes, 4 pairing methods (QR/Wi-Fi Direct/Hotspot/BLE), offline Room queue + Firestore sync, Word `.docx` & Excel `.xlsx` reports, customizable themes, discreet notifications, PIN/biometric lock\n' "$SIZE_HUMAN" "$SIZE_BYTES" "$SHA" "$GITHUB_REPOSITORY" "$TAG")
+          SHA="${{ steps.verify.outputs.recv_sha }}"
+          SIZE_BYTES="${{ steps.verify.outputs.recv_size_bytes }}"
+          SIZE_HUMAN="${{ steps.verify.outputs.recv_size_human }}"
+          CERT_SHA1="${{ steps.verify.outputs.recv_cert_sha1 }}"
+          SIGN_MODE="${{ steps.signing.outputs.mode }}"
+          NOTES=$(printf '# %s\n\nIndependent Android APK for **UMBONI Receiver** (`versionName 1.1`, `versionCode 2`).\n\n- **Package ID:** `%s`\n- **Launcher Label:** `UMBONI Receiver`\n- **Default Dashboard Role:** `RECEIVER` (equal rights; gender-neutral)\n- **Asset:** `%s`\n- **Size:** %s (%s bytes)\n- **SHA-256:** `%s`\n- **Signing Mode:** `%s`\n- **Signer SHA-1:** `%s`\n- **Direct Download:** https://github.com/%s/releases/download/%s/%s\n\n## Shared Features\n- Equal two-way rights to receive, accept, decline, leave pending, withdraw, and initiate advances\n- Indefinite calendar, daily activity logs, and owner-only private notes\n- 4 pairing methods (QR, Wi-Fi Direct, Hotspot, BLE)\n- Offline Room queue + Firebase Firestore sync & Google Sign-In\n- Word (`.docx`) and Excel (`.xlsx`) reports, themes, discreet notifications, PIN/biometric lock\n' "$RECV_TITLE" "$RECV_APP_ID" "$RECV_ASSET" "$SIZE_HUMAN" "$SIZE_BYTES" "$SHA" "$SIGN_MODE" "$CERT_SHA1" "$GITHUB_REPOSITORY" "$RECV_TAG" "$RECV_ASSET")
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$ASSET" "$SHA_ASSET" --clobber
-            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest=false
+          if gh release view "$RECV_TAG" >/dev/null 2>&1; then
+            echo "Updating existing release ${RECV_TAG}"
+            gh release upload "$RECV_TAG" "dist-apks/${RECV_ASSET}" "dist-apks/${RECV_ASSET}.sha256" --clobber
+            gh release edit "$RECV_TAG" --title "$RECV_TITLE" --notes "$NOTES" --latest=false
           else
-            gh release create "$TAG" "$ASSET" "$SHA_ASSET" \
-              --title "$TITLE" \
+            echo "Creating new release ${RECV_TAG}"
+            gh release create "$RECV_TAG" "dist-apks/${RECV_ASSET}" "dist-apks/${RECV_ASSET}.sha256" \
+              --title "$RECV_TITLE" \
               --notes "$NOTES" \
               --target "$GITHUB_SHA" \
               --latest=false
           fi
+
+      - name: 12. Download back both release assets and verify checksums & ZIP header
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TMP=$(mktemp -d)
+          gh release download "$INIT_TAG" --pattern "$INIT_ASSET" --dir "$TMP"
+          gh release download "$RECV_TAG" --pattern "$RECV_ASSET" --dir "$TMP"
+
+          verify_download() {
+            local file="$1"
+            local expected_sha="$2"
+            local expected_size="$3"
+            local actual_size actual_sha magic
+            if [ ! -f "$TMP/$file" ] || [ ! -s "$TMP/$file" ]; then
+              echo "::error::Downloaded asset missing or empty: $file"
+              exit 1
+            fi
+            magic=$(head -c 2 "$TMP/$file")
+            if [ "$magic" != "PK" ]; then
+              echo "::error::Downloaded asset $file is not a valid ZIP/APK archive (possibly HTML error page)."
+              exit 1
+            fi
+            actual_size=$(stat -c%s "$TMP/$file")
+            actual_sha=$(sha256sum "$TMP/$file" | awk '{print $1}')
+            if [ "$actual_size" != "$expected_size" ]; then
+              echo "::error::Size mismatch for downloaded $file: expected $expected_size, got $actual_size"
+              exit 1
+            fi
+            if [ "$actual_sha" != "$expected_sha" ]; then
+              echo "::error::SHA-256 mismatch for downloaded $file: expected $expected_sha, got $actual_sha"
+              exit 1
+            fi
+            unzip -tq "$TMP/$file"
+            echo "VERIFIED RELEASE ASSET: $file ($actual_size bytes, SHA-256 $actual_sha)"
+          }
+
+          verify_download "$INIT_ASSET" "${{ steps.verify.outputs.init_sha }}" "${{ steps.verify.outputs.init_size_bytes }}"
+          verify_download "$RECV_ASSET" "${{ steps.verify.outputs.recv_sha }}" "${{ steps.verify.outputs.recv_size_bytes }}"
+          rm -rf "$TMP"
 
       - name: Write job summary
         run: |
           {
-            echo "## UMBONI 1.1 Dual Releases Published"
+            echo "## Umboni 1.1 Dual Releases Published & Verified"
             echo ""
-            echo "### 1. Umboni Initiator 1.1 (\`com.umboni.initiator\`)"
-            echo "- **Release Page:** https://github.com/${GITHUB_REPOSITORY}/releases/tag/umboni-initiator-v1.1"
-            echo "- **Direct APK Download:** https://github.com/${GITHUB_REPOSITORY}/releases/download/umboni-initiator-v1.1/UMBONI-INITIATOR.apk"
-            echo "- **Size:** ${{ steps.validate.outputs.init_size_human }} (${{ steps.validate.outputs.init_size_bytes }} bytes)"
-            echo "- **SHA-256:** \`${{ steps.validate.outputs.init_sha }}\`"
+            echo "- **Signing Mode:** \`${{ steps.signing.outputs.mode }}\`"
             echo ""
-            echo "### 2. Umboni Receiver 1.1 (\`com.umboni.receiver\`)"
-            echo "- **Release Page:** https://github.com/${GITHUB_REPOSITORY}/releases/tag/umboni-receiver-v1.1"
-            echo "- **Direct APK Download:** https://github.com/${GITHUB_REPOSITORY}/releases/download/umboni-receiver-v1.1/UMBONI-RECEIVER.apk"
-            echo "- **Size:** ${{ steps.validate.outputs.recv_size_human }} (${{ steps.validate.outputs.recv_size_bytes }} bytes)"
-            echo "- **SHA-256:** \`${{ steps.validate.outputs.recv_sha }}\`"
+            echo "### Umboni Initiator 1.1 (\`${INIT_APP_ID}\`)"
+            echo "- **Release Page:** https://github.com/${GITHUB_REPOSITORY}/releases/tag/${INIT_TAG}"
+            echo "- **Direct APK Download:** https://github.com/${GITHUB_REPOSITORY}/releases/download/${INIT_TAG}/${INIT_ASSET}"
+            echo "- **Size:** ${{ steps.verify.outputs.init_size_human }} (${{ steps.verify.outputs.init_size_bytes }} bytes)"
+            echo "- **SHA-256:** \`${{ steps.verify.outputs.init_sha }}\`"
+            echo "- **Signer SHA-1:** \`${{ steps.verify.outputs.init_cert_sha1 }}\`"
+            echo ""
+            echo "### Umboni Receiver 1.1 (\`${RECV_APP_ID}\`)"
+            echo "- **Release Page:** https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RECV_TAG}"
+            echo "- **Direct APK Download:** https://github.com/${GITHUB_REPOSITORY}/releases/download/${RECV_TAG}/${RECV_ASSET}"
+            echo "- **Size:** ${{ steps.verify.outputs.recv_size_human }} (${{ steps.verify.outputs.recv_size_bytes }} bytes)"
+            echo "- **SHA-256:** \`${{ steps.verify.outputs.recv_sha }}\`"
+            echo "- **Signer SHA-1:** \`${{ steps.verify.outputs.recv_cert_sha1 }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
