@@ -31,7 +31,7 @@ jobs:
       RECV_ASSET: UMBONI-RECEIVER.apk
       EXPECTED_VERSION_NAME: "1.1"
       EXPECTED_VERSION_CODE: "2"
-      MAX_APK_BYTES: "25000000"
+      MAX_APK_BYTES: "15000000"
 
     steps:
       - name: 1. Checkout latest repository source code

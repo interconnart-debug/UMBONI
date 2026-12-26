@@ -68,6 +68,12 @@ fun AuthScreen(
 
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var showBrowserFallback by remember { mutableStateOf(false) }
+    val appTitle = when {
+        context.packageName.endsWith(".initiator") -> "UMBONI Initiator"
+        context.packageName.endsWith(".receiver") -> "UMBONI Receiver"
+        else -> stringResource(R.string.app_name)
+    }
 
     LaunchedEffect(Unit) {
         attemptAutoSignIn(
@@ -127,7 +133,7 @@ fun AuthScreen(
                 Spacer(modifier = Modifier.height(24.dp))
 
                 Text(
-                    text = stringResource(R.string.app_name),
+                    text = appTitle,
                     style = MaterialTheme.typography.displayLarge,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -193,17 +199,20 @@ fun AuthScreen(
                 Button(
                     onClick = {
                         errorMessage = null
+                        showBrowserFallback = false
                         isLoading = true
                         onGoogleSignInClicked(
                             context = context,
                             credentialManager = credentialManager,
                             onAuthSuccess = {
                                 isLoading = false
+                                showBrowserFallback = false
                                 onAuthSuccess()
                             },
-                            onAuthError = { msg ->
+                            onAuthError = { msg, canUseBrowser ->
                                 isLoading = false
                                 errorMessage = msg
+                                showBrowserFallback = canUseBrowser
                             },
                             scope = scope,
                             onAuthCancelled = {
@@ -231,6 +240,43 @@ fun AuthScreen(
                     } else {
                         Text(
                             text = stringResource(R.string.sign_in_google),
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                }
+
+                AnimatedVisibility(visible = showBrowserFallback, enter = fadeIn()) {
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = {
+                            errorMessage = null
+                            isLoading = true
+                            onGoogleBrowserSignInClicked(
+                                context = context,
+                                onAuthSuccess = {
+                                    isLoading = false
+                                    showBrowserFallback = false
+                                    onAuthSuccess()
+                                },
+                                onAuthError = { msg ->
+                                    isLoading = false
+                                    errorMessage = msg
+                                },
+                                scope = scope,
+                                onAuthCancelled = {
+                                    isLoading = false
+                                }
+                            )
+                        },
+                        enabled = !isLoading,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp)
+                            .height(52.dp)
+                            .testTag("google_browser_sign_in_button")
+                    ) {
+                        Text(
+                            text = "Sign in with Browser (Google)",
                             style = MaterialTheme.typography.labelLarge
                         )
                     }

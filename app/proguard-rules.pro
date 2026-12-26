@@ -1,21 +1,45 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Preserve line numbers for readable crash stack traces
+-keepattributes SourceFile,LineNumberTable,*Annotation*,Signature,InnerClasses,EnclosingMethod
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Keep all @Keep annotated classes and members (Firestore models, etc.)
+-keep @androidx.annotation.Keep class * { *; }
+-keepclassmembers class * {
+    @androidx.annotation.Keep *;
+}
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Keep Firestore data models for reflection-based toObject() / toObjects()
+-keep class com.example.data.model.** { *; }
+-keepclassmembers class com.example.data.model.** {
+    public <init>(...);
+    <fields>;
+    public <methods>;
+}
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Room database & generated implementations
+-keep class * extends androidx.room.RoomDatabase { *; }
+-keep class com.example.data.local.** { *; }
+
+# Jetpack Credential Manager & Google Identity (REQUIRED for Google Sign-In under R8)
+-keep class androidx.credentials.** { *; }
+-keep interface androidx.credentials.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
+-keep class * implements androidx.credentials.CredentialProvider { *; }
+-keep class androidx.credentials.playservices.** { *; }
+
+# Firebase Auth & Firestore reflection/gRPC keep rules
+-keep class com.google.firebase.auth.** { *; }
+-keep class com.google.firebase.firestore.** { *; }
+-keepattributes Exceptions
+-dontwarn javax.annotation.**
+-dontwarn org.codehaus.mojo.animal_sniffer.**
+-dontwarn com.google.errorprone.annotations.**
+-dontwarn io.grpc.**
+-dontwarn io.perfmark.**
+-dontwarn java.lang.instrument.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
+-dontwarn com.google.j2objc.annotations.**
+-dontwarn org.checkerframework.**
+-dontwarn sun.misc.Unsafe
+-dontwarn kotlinx.coroutines.debug.**
