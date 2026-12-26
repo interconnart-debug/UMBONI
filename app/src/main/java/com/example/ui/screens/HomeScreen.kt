@@ -4,6 +4,7 @@ import com.example.ui.components.UmboniIcons
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,18 +19,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -46,14 +51,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.R
 import com.example.data.local.AdvanceEntity
 import com.example.data.model.AdvanceStatus
-import com.example.data.model.RolePreference
+import com.example.data.model.DailyActivityType
+import com.example.data.model.RoleTransferRequestDoc
 import com.example.ui.UmboniUiState
 import com.example.ui.components.AvatarGlyph
 import com.example.ui.components.ConsentBanner
@@ -62,6 +67,7 @@ import com.example.ui.components.RoleBadge
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.SyncStatusPill
 import com.example.ui.components.advanceStatusColor
+import com.example.ui.components.dailyActivityColor
 import com.example.ui.theme.StatusAcceptedGreen
 import com.example.ui.theme.StatusDeclinedRed
 import com.example.ui.theme.StatusPendingYellow
@@ -75,36 +81,32 @@ fun HomeScreen(
     state: UmboniUiState,
     onNavigateToRecord: (Int) -> Unit,
     onOpenPairing: () -> Unit,
-    onRespondAdvance: (AdvanceEntity, AdvanceStatus, String?) -> Unit,
+    onRespondAdvance: (AdvanceEntity, AdvanceStatus, String?, String?, String?) -> Unit,
+    onDeleteAdvance: (AdvanceEntity) -> Unit,
+    onRespondRoleTransfer: (RoleTransferRequestDoc, Boolean) -> Unit,
     onSyncNow: () -> Unit
 ) {
-    var declineDialogAdvance by remember { mutableStateOf<AdvanceEntity?>(null) }
+    val isInitiator = state.isAuthoritativeInitiator
+    var editDialogAdvance by remember { mutableStateOf<AdvanceEntity?>(null) }
+    var deleteDialogAdvance by remember { mutableStateOf<AdvanceEntity?>(null) }
     var withdrawDialogAdvance by remember { mutableStateOf<AdvanceEntity?>(null) }
 
-    val awaitingMyResponse = remember(state.advances, state.userId) {
+    val activeRecords = remember(state.advances) {
         state.advances.filter {
-            it.receiverUid == state.userId &&
-                (it.status == AdvanceStatus.PENDING.name || it.status == AdvanceStatus.ADVANCED.name)
+            it.status == AdvanceStatus.PENDING.name ||
+                it.status == AdvanceStatus.ADVANCED.name ||
+                it.status == AdvanceStatus.ACCEPTED.name
         }
     }
-    val myActiveSent = remember(state.advances, state.userId) {
-        state.advances.filter {
-            it.initiatorUid == state.userId &&
-                (it.status == AdvanceStatus.PENDING.name ||
-                    it.status == AdvanceStatus.ADVANCED.name ||
-                    it.status == AdvanceStatus.ACCEPTED.name)
-        }
-    }
-    val recentHistory = remember(state.advances) {
-        state.advances.take(6)
-    }
+    val recentHistory = remember(state.advances) { state.advances.take(8) }
+    val latestDaily = remember(state.dailyActivities) { state.dailyActivities.firstOrNull() }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Welcome Header Hero
+        // Hero Header (adapts cleanly for Initiator vs Read-Only Spouse Companion)
         item {
             Card(
                 shape = RoundedCornerShape(24.dp),
@@ -118,7 +120,7 @@ fun HomeScreen(
                             Brush.linearGradient(
                                 colors = listOf(
                                     MaterialTheme.colorScheme.primary,
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.86f)
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
                                 )
                             )
                         )
@@ -150,16 +152,22 @@ fun HomeScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = state.activePair?.let { "Paired with ${state.partnerName}" }
-                                            ?: "Not paired yet — local-first mode",
+                                        text = state.activePair?.let {
+                                            if (isInitiator) "Primary Initiator • Synced with ${state.partnerName}"
+                                            else "Companion view • Synced from ${state.partnerName}"
+                                        } ?: if (isInitiator) {
+                                            "Not paired yet — local primary mode"
+                                        } else {
+                                            "Not paired yet — enter Initiator's invite code"
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.82f)
+                                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
                                     )
                                 }
                             }
                             SyncStatusPill(
                                 isOnline = state.connectivity.isOnline,
-                                pendingCount = state.pendingSyncCount,
+                                pendingCount = if (isInitiator) state.pendingSyncCount else 0,
                                 isSyncing = state.isSyncing
                             )
                         }
@@ -168,71 +176,172 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            RoleBadge(state.rolePreference)
+                            RoleBadge(state.authoritativeRole)
                             Surface(
                                 shape = RoundedCornerShape(50),
-                                color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.15f)
+                                color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.16f)
                             ) {
-                                Text(
-                                    text = "Equal two-way rights",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimary,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                )
+                                ) {
+                                    if (!isInitiator) {
+                                        Icon(
+                                            Icons.Outlined.Lock,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                    }
+                                    Text(
+                                        text = if (isInitiator) "Primary data entry" else "Read-only companion",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                }
                             }
                         }
 
-                        // Quick equal primary actions
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Button(
-                                onClick = { onNavigateToRecord(0) },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.secondary,
-                                    contentColor = MaterialTheme.colorScheme.onSecondary
-                                ),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(50.dp)
-                                    .testTag("home_initiate_advance_btn")
+                        if (isInitiator) {
+                            // Initiator primary data-entry buttons ONLY shown to authoritative Initiator
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(
-                                    UmboniIcons.OutlinedAddCircleOutline,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Advance",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    maxLines = 1
-                                )
+                                Button(
+                                    onClick = { onNavigateToRecord(0) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.secondary,
+                                        contentColor = MaterialTheme.colorScheme.onSecondary
+                                    ),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(50.dp)
+                                        .testTag("home_initiate_advance_btn")
+                                ) {
+                                    Icon(
+                                        UmboniIcons.OutlinedAddCircleOutline,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Advance", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = { onNavigateToRecord(1) },
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(50.dp)
+                                        .testTag("home_log_activity_btn")
+                                ) {
+                                    Icon(
+                                        UmboniIcons.OutlinedEditCalendar,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Daily Log", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                                }
+                            }
+                        } else {
+                            // Read-only Companion sync bar (zero data-entry controls)
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.14f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "One-way automatic sync",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onPrimary
+                                        )
+                                        Text(
+                                            text = state.lastSyncedAtMillis?.let {
+                                                "Updated ${formatTimestamp(it)}"
+                                            } ?: "Waiting for Initiator updates",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f)
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = onSyncNow,
+                                        colors = ButtonDefaults.textButtonColors(
+                                            contentColor = MaterialTheme.colorScheme.onPrimary
+                                        ),
+                                        modifier = Modifier.testTag("companion_refresh_btn")
+                                    ) {
+                                        Icon(UmboniIcons.OutlinedSync, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Refresh")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Pending mutual-approval Role Transfer alert
+        state.pendingRoleTransfer?.let { xfer ->
+            item {
+                val iRequested = xfer.requestedByUid == state.userId
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = if (iRequested) "Role Transfer Pending Partner Approval"
+                            else "Partner Requested a Role Transfer",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                        Text(
+                            text = "Switching Initiator authority preserves all historical records and original attribution.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                        if (!xfer.reason.isNullOrBlank()) {
+                            Text(
+                                text = "Reason: ${xfer.reason}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (!iRequested) {
+                                Button(
+                                    onClick = { onRespondRoleTransfer(xfer, true) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = StatusAcceptedGreen),
+                                    modifier = Modifier.weight(1f).height(48.dp)
+                                ) {
+                                    Text("Approve Transfer")
+                                }
                             }
                             OutlinedButton(
-                                onClick = { onNavigateToRecord(1) },
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = MaterialTheme.colorScheme.onPrimary
-                                ),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(50.dp)
-                                    .testTag("home_log_activity_btn")
+                                onClick = { onRespondRoleTransfer(xfer, false) },
+                                modifier = Modifier.weight(1f).height(48.dp)
                             ) {
-                                Icon(
-                                    UmboniIcons.OutlinedEditCalendar,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Daily Log",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    maxLines = 1
-                                )
+                                Text(if (iRequested) "Cancel Request" else "Decline")
                             }
                         }
                     }
@@ -255,13 +364,17 @@ fun HomeScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Pair with your partner",
+                                text = if (isInitiator) "Pair your companion" else "Connect to Initiator",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Use QR/invite code, Wi-Fi Direct, BLE, or Local Hotspot with mutual consent.",
+                                text = if (isInitiator) {
+                                    "Generate a QR/invite code or use Wi-Fi Direct, BLE, or Hotspot."
+                                } else {
+                                    "Enter the Initiator's invitation code to sync authorized records read-only."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
                             )
@@ -280,64 +393,22 @@ fun HomeScreen(
             }
         }
 
-        // Role-adaptive ordering: RECEIVER sees incoming requests first; INITIATOR sees outgoing/status first.
-        // Both roles retain 100% identical buttons and capabilities!
-        val sectionsOrder = if (state.rolePreference == RolePreference.RECEIVER) {
-            listOf("incoming", "outgoing")
-        } else {
-            listOf("outgoing", "incoming")
-        }
-
-        sectionsOrder.forEach { section ->
-            if (section == "incoming" && awaitingMyResponse.isNotEmpty()) {
-                item {
-                    SectionHeader(
-                        title = "Awaiting Your Response (${awaitingMyResponse.size})",
-                        subtitle = stringResource(R.string.decline_respect_note)
-                    )
-                }
-                items(awaitingMyResponse, key = { "in_${it.recordId}" }) { adv ->
-                    IncomingAdvanceCard(
-                        advance = adv,
-                        onAccept = { onRespondAdvance(adv, AdvanceStatus.ACCEPTED, null) },
-                        onDecline = { declineDialogAdvance = adv },
-                        onLeavePending = { onRespondAdvance(adv, AdvanceStatus.PENDING, null) }
-                    )
-                }
-            }
-
-            if (section == "outgoing" && myActiveSent.isNotEmpty()) {
-                item {
-                    SectionHeader(
-                        title = "Your Active Advances (${myActiveSent.size})",
-                        subtitle = "You may withdraw an advance or consent at any time."
-                    )
-                }
-                items(myActiveSent, key = { "out_${it.recordId}" }) { adv ->
-                    OutgoingAdvanceCard(
-                        advance = adv,
-                        onWithdraw = { withdrawDialogAdvance = adv }
-                    )
-                }
-            }
-        }
-
-        // Quick summary strip
+        // Quick 4-status summary strip
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                MetricTile(
-                    label = "Total Records",
-                    value = state.advances.size.toString(),
-                    accent = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.weight(1f)
-                )
                 MetricTile(
                     label = "Accepted",
                     value = state.advances.count { it.status == AdvanceStatus.ACCEPTED.name }.toString(),
                     accent = StatusAcceptedGreen,
+                    modifier = Modifier.weight(1f)
+                )
+                MetricTile(
+                    label = "Declined",
+                    value = state.advances.count { it.status == AdvanceStatus.DECLINED.name }.toString(),
+                    accent = StatusDeclinedRed,
                     modifier = Modifier.weight(1f)
                 )
                 MetricTile(
@@ -348,15 +419,70 @@ fun HomeScreen(
                     accent = StatusPendingYellow,
                     modifier = Modifier.weight(1f)
                 )
+                MetricTile(
+                    label = "Withdrawn",
+                    value = state.advances.count { it.status == AdvanceStatus.WITHDRAWN.name }.toString(),
+                    accent = StatusWithdrawnOrange,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        // Latest shared daily status card
+        latestDaily?.let { daily ->
+            item {
+                val type = DailyActivityType.safeParse(daily.activityType)
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 1.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Latest Daily Status (${daily.dateIso})",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = if (daily.shareWithPartner) "Shared from ${daily.ownerName}" else "Private daily log",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        StatusBadge(type.label, dailyActivityColor(type))
+                    }
+                }
+            }
+        }
+
+        // Active records management (Initiator gets full controls; Receiver gets read-only cards)
+        if (isInitiator && activeRecords.isNotEmpty()) {
+            item {
+                SectionHeader(
+                    title = "Manage Active Records (${activeRecords.size})",
+                    subtitle = "Record outcomes (Accepted, Declined, Pending, Withdrawn), edit, or delete authorized entries."
+                )
+            }
+            items(activeRecords, key = { "mgr_${it.recordId}" }) { adv ->
+                InitiatorAdvanceCard(
+                    advance = adv,
+                    onSetStatus = { st -> onRespondAdvance(adv, st, null, null, null) },
+                    onEdit = { editDialogAdvance = adv },
+                    onWithdraw = { withdrawDialogAdvance = adv },
+                    onDelete = { deleteDialogAdvance = adv }
+                )
             }
         }
 
         // Consent reminder
-        item {
-            ConsentBanner()
-        }
+        item { ConsentBanner() }
 
-        // Recent Activity
+        // Recent Shared Activity
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -364,7 +490,8 @@ fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Recent Shared Activity",
+                    text = if (isInitiator) "Recent Activity (${state.advances.size})"
+                    else "Synced Activity Updates (${state.advances.size})",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onBackground
                 )
@@ -382,95 +509,149 @@ fun HomeScreen(
         if (recentHistory.isEmpty()) {
             item {
                 EmptyHintCard(
-                    title = "No records yet",
-                    message = "Tap Advance to send a respectful two-way advance, or Daily Log to record your day."
+                    title = if (isInitiator) "No records yet" else "No shared records yet",
+                    message = if (isInitiator) {
+                        "Tap Advance to record an advance, or Daily Log to record your day."
+                    } else {
+                        "Records saved by your partner in the Initiator app will automatically appear here in read-only mode."
+                    }
                 )
             }
         } else {
             items(recentHistory, key = { "rec_${it.recordId}" }) { adv ->
-                CompactAdvanceRow(advance = adv, myUid = state.userId)
+                CompactAdvanceRow(
+                    advance = adv,
+                    myUid = state.userId,
+                    isInitiator = isInitiator,
+                    onEdit = if (isInitiator) ({ editDialogAdvance = adv }) else null,
+                    onDelete = if (isInitiator) ({ deleteDialogAdvance = adv }) else null
+                )
             }
         }
 
         item { Spacer(modifier = Modifier.height(12.dp)) }
     }
 
-    // Optional decline explanation dialog
-    declineDialogAdvance?.let { adv ->
-        var explanation by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { declineDialogAdvance = null },
-            title = { Text("Decline advance") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        stringResource(R.string.decline_respect_note),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedTextField(
-                        value = explanation,
-                        onValueChange = { if (it.length <= 500) explanation = it },
-                        label = { Text("Optional explanation") },
-                        minLines = 2,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onRespondAdvance(adv, AdvanceStatus.DECLINED, explanation.ifBlank { null })
-                        declineDialogAdvance = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = StatusDeclinedRed)
-                ) {
-                    Text("Decline")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { declineDialogAdvance = null }) { Text("Cancel") }
-            }
-        )
-    }
+    // Initiator-only Edit / Update Status Dialog
+    if (isInitiator) {
+        editDialogAdvance?.let { adv ->
+            var status by remember(adv.recordId) { mutableStateOf(AdvanceStatus.safeParse(adv.status)) }
+            var sharedNote by remember(adv.recordId) { mutableStateOf(adv.sharedNote.orEmpty()) }
+            var explanation by remember(adv.recordId) { mutableStateOf(adv.responseExplanation.orEmpty()) }
+            var dateIso by remember(adv.recordId) { mutableStateOf(adv.dateIso) }
 
-    // Withdraw confirmation dialog
-    withdrawDialogAdvance?.let { adv ->
-        var reason by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { withdrawDialogAdvance = null },
-            title = { Text("Withdraw advance") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            AlertDialog(
+                onDismissRequest = { editDialogAdvance = null },
+                title = { Text("Edit Advance Record") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Status", style = MaterialTheme.typography.labelMedium)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            AdvanceStatus.entries.forEach { st ->
+                                FilterChip(
+                                    selected = status == st,
+                                    onClick = { status = st },
+                                    label = { Text(st.label) }
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = dateIso,
+                            onValueChange = { if (it.length <= 10) dateIso = it },
+                            label = { Text("Date (YYYY-MM-DD)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = sharedNote,
+                            onValueChange = { if (it.length <= 500) sharedNote = it },
+                            label = { Text("Shared note") },
+                            minLines = 2,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = explanation,
+                            onValueChange = { if (it.length <= 500) explanation = it },
+                            label = { Text("Optional status explanation") },
+                            minLines = 2,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        onRespondAdvance(adv, status, explanation.ifBlank { null }, sharedNote, dateIso)
+                        editDialogAdvance = null
+                    }) { Text("Save Changes") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { editDialogAdvance = null }) { Text("Cancel") }
+                }
+            )
+        }
+
+        withdrawDialogAdvance?.let { adv ->
+            var reason by remember(adv.recordId) { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { withdrawDialogAdvance = null },
+                title = { Text("Withdraw advance") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            "The record will be preserved as Withdrawn so history remains clear and transparent.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedTextField(
+                            value = reason,
+                            onValueChange = { if (it.length <= 500) reason = it },
+                            label = { Text("Optional note") },
+                            minLines = 2,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            onRespondAdvance(adv, AdvanceStatus.WITHDRAWN, reason.ifBlank { null }, null, null)
+                            withdrawDialogAdvance = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = StatusWithdrawnOrange)
+                    ) { Text("Withdraw") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { withdrawDialogAdvance = null }) { Text("Cancel") }
+                }
+            )
+        }
+
+        deleteDialogAdvance?.let { adv ->
+            AlertDialog(
+                onDismissRequest = { deleteDialogAdvance = null },
+                title = { Text("Delete record?") },
+                text = {
                     Text(
-                        "The record will be preserved as Withdrawn so history remains clear and transparent.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        "This permanently removes record ID ${adv.recordId.takeLast(6)} from both the Initiator and synced Companion view."
                     )
-                    OutlinedTextField(
-                        value = reason,
-                        onValueChange = { if (it.length <= 500) reason = it },
-                        label = { Text("Optional note") },
-                        minLines = 2,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            onDeleteAdvance(adv)
+                            deleteDialogAdvance = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = StatusDeclinedRed)
+                    ) { Text("Delete") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deleteDialogAdvance = null }) { Text("Cancel") }
                 }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onRespondAdvance(adv, AdvanceStatus.WITHDRAWN, reason.ifBlank { null })
-                        withdrawDialogAdvance = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = StatusWithdrawnOrange)
-                ) {
-                    Text("Withdraw")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { withdrawDialogAdvance = null }) { Text("Cancel") }
-            }
-        )
+            )
+        }
     }
 }
 
@@ -491,16 +672,18 @@ private fun SectionHeader(title: String, subtitle: String) {
 }
 
 @Composable
-private fun IncomingAdvanceCard(
+private fun InitiatorAdvanceCard(
     advance: AdvanceEntity,
-    onAccept: () -> Unit,
-    onDecline: () -> Unit,
-    onLeavePending: () -> Unit
+    onSetStatus: (AdvanceStatus) -> Unit,
+    onEdit: () -> Unit,
+    onWithdraw: () -> Unit,
+    onDelete: () -> Unit
 ) {
+    val st = AdvanceStatus.safeParse(advance.status)
     Card(
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -512,14 +695,25 @@ private fun IncomingAdvanceCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "From ${advance.initiatorName}",
-                    style = MaterialTheme.typography.titleMedium
-                )
-                StatusBadge("Pending", StatusPendingYellow)
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(
+                        Icons.AutoMirrored.Outlined.Send,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "${advance.initiatorName} → ${advance.receiverName}",
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                StatusBadge(st.label, advanceStatusColor(st))
             }
             Text(
-                text = formatTimestamp(advance.eventTimeMillis),
+                text = "${advance.dateIso} • ${formatTimestamp(advance.eventTimeMillis)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -536,126 +730,80 @@ private fun IncomingAdvanceCard(
                     )
                 }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = onAccept,
-                    colors = ButtonDefaults.buttonColors(containerColor = StatusAcceptedGreen),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("accept_advance_btn")
-                ) {
-                    Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Accept")
-                }
-                OutlinedButton(
-                    onClick = onDecline,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("decline_advance_btn")
-                ) {
-                    Icon(Icons.Outlined.Close, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Decline")
-                }
-            }
-            TextButton(
-                onClick = onLeavePending,
-                modifier = Modifier.align(Alignment.End)
-            ) {
-                Icon(UmboniIcons.OutlinedSchedule, contentDescription = null, modifier = Modifier.size(15.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Leave pending for later")
-            }
-        }
-    }
-}
-
-@Composable
-private fun OutgoingAdvanceCard(
-    advance: AdvanceEntity,
-    onWithdraw: () -> Unit
-) {
-    val st = AdvanceStatus.safeParse(advance.status)
-    Card(
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.AutoMirrored.Outlined.Send,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "To ${advance.receiverName}",
-                        style = MaterialTheme.typography.titleSmall
-                    )
-                }
-                StatusBadge(st.label, advanceStatusColor(st))
-            }
-            Text(
-                text = formatTimestamp(advance.eventTimeMillis),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
             AnimatedVisibility(visible = !advance.privateNote.isNullOrBlank()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.Outlined.Lock,
-                        contentDescription = "Private note",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(14.dp)
-                    )
+                    Icon(Icons.Outlined.Lock, contentDescription = "Private note", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = "Private note saved (only visible to you)",
+                        text = "Private note saved (never synced to Receiver)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
-            OutlinedButton(
-                onClick = onWithdraw,
-                modifier = Modifier
-                    .align(Alignment.End)
-                    .height(48.dp)
-                    .testTag("withdraw_advance_btn")
+            if (st == AdvanceStatus.PENDING || st == AdvanceStatus.ADVANCED) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { onSetStatus(AdvanceStatus.ACCEPTED) },
+                        colors = ButtonDefaults.buttonColors(containerColor = StatusAcceptedGreen),
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("accept_advance_btn")
+                    ) {
+                        Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Accept")
+                    }
+                    OutlinedButton(
+                        onClick = { onSetStatus(AdvanceStatus.DECLINED) },
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("decline_advance_btn")
+                    ) {
+                        Icon(Icons.Outlined.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Decline")
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(UmboniIcons.OutlinedUndo, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(if (st == AdvanceStatus.ACCEPTED) "Withdraw consent" else "Withdraw")
+                TextButton(onClick = onEdit, modifier = Modifier.testTag("edit_advance_btn")) {
+                    Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Edit")
+                }
+                TextButton(onClick = onWithdraw, modifier = Modifier.testTag("withdraw_advance_btn")) {
+                    Icon(UmboniIcons.OutlinedUndo, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Withdraw")
+                }
+                TextButton(onClick = onDelete, modifier = Modifier.testTag("delete_advance_btn")) {
+                    Icon(Icons.Outlined.Delete, contentDescription = null, tint = StatusDeclinedRed, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Delete", color = StatusDeclinedRed)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun CompactAdvanceRow(advance: AdvanceEntity, myUid: String) {
+private fun CompactAdvanceRow(
+    advance: AdvanceEntity,
+    myUid: String,
+    isInitiator: Boolean,
+    onEdit: (() -> Unit)?,
+    onDelete: (() -> Unit)?
+) {
     val st = AdvanceStatus.safeParse(advance.status)
     val badgeColor = advanceStatusColor(st)
     val direction = if (advance.initiatorUid == myUid) {
         "You → ${advance.receiverName}"
     } else {
-        "${advance.initiatorName} → You"
+        "${advance.initiatorName} → ${advance.receiverName}"
     }
     Surface(
         shape = MaterialTheme.shapes.medium,
@@ -663,37 +811,63 @@ private fun CompactAdvanceRow(advance: AdvanceEntity, myUid: String) {
         tonalElevation = 1.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(badgeColor)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(badgeColor)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            text = direction,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${advance.dateIso} • ID ${advance.recordId.takeLast(6)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                StatusBadge(st.label, badgeColor)
+            }
+            if (!advance.sharedNote.isNullOrBlank()) {
+                Text(
+                    text = advance.sharedNote,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column {
-                    Text(
-                        text = direction,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${advance.dateIso} • ID ${advance.recordId.takeLast(6)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+            }
+            if (!advance.responseExplanation.isNullOrBlank()) {
+                Text(
+                    text = "Note: ${advance.responseExplanation}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (isInitiator && (onEdit != null || onDelete != null)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    onEdit?.let {
+                        TextButton(onClick = it) { Text("Edit") }
+                    }
+                    onDelete?.let {
+                        TextButton(onClick = it) { Text("Delete", color = StatusDeclinedRed) }
+                    }
                 }
             }
-            StatusBadge(st.label, badgeColor)
         }
     }
 }
@@ -702,7 +876,7 @@ private fun CompactAdvanceRow(advance: AdvanceEntity, myUid: String) {
 private fun MetricTile(
     label: String,
     value: String,
-    accent: androidx.compose.ui.graphics.Color,
+    accent: Color,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -712,12 +886,12 @@ private fun MetricTile(
         modifier = modifier
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(vertical = 12.dp, horizontal = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
                 text = value,
-                style = MaterialTheme.typography.headlineMedium,
+                style = MaterialTheme.typography.titleLarge,
                 color = accent
             )
             Text(

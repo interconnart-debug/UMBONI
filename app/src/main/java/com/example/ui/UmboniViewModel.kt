@@ -21,6 +21,8 @@ import com.example.data.model.PairInviteDoc
 import com.example.data.model.PairStatus
 import com.example.data.model.ReportPeriod
 import com.example.data.model.RolePreference
+import com.example.data.model.RoleTransferRequestDoc
+import com.example.data.model.RoleTransferStatus
 import com.example.data.model.ThemeModeOption
 import com.example.data.model.ThemePreset
 import com.example.data.model.UserProfile
@@ -48,7 +50,13 @@ enum class UmboniTab(val label: String) {
     CALENDAR("Calendar"),
     RECORD("Record"),
     REPORTS("Reports"),
-    SETTINGS("Settings")
+    SETTINGS("Settings");
+
+    companion object {
+        fun visibleTabs(isAuthoritativeInitiator: Boolean): List<UmboniTab> =
+            if (isAuthoritativeInitiator) entries.toList()
+            else listOf(HOME, CALENDAR, REPORTS, SETTINGS)
+    }
 }
 
 data class UmboniUiState(
@@ -59,6 +67,7 @@ data class UmboniUiState(
     val advances: List<AdvanceEntity> = emptyList(),
     val dailyActivities: List<DailyActivityEntity> = emptyList(),
     val myInvites: List<PairInviteDoc> = emptyList(),
+    val roleTransferRequests: List<RoleTransferRequestDoc> = emptyList(),
     val pendingSyncCount: Int = 0,
     val connectivity: ConnectivityStatus = ConnectivityStatus(),
     val nearbyPeers: List<NearbyPeer> = emptyList(),
@@ -69,10 +78,27 @@ data class UmboniUiState(
     val lookedUpInvite: PairInviteDoc? = null,
     val isSyncing: Boolean = false,
     val lastSyncMessage: String? = null,
+    val lastSyncedAtMillis: Long? = null,
     val errorMessage: String? = null
 ) {
+    /**
+     * Authoritative role enforcement (Flo-style):
+     * - When paired (ACTIVE), strictly derived from pairs/{pairId}.initiatorUid == userId.
+     * - When unpaired, strictly derived from BuildConfig.DEFAULT_ROLE (variant identity).
+     * Never controlled by a mutable UI toggle or gender setting.
+     */
+    val authoritativeRole: RolePreference
+        get() = if (activePair != null && activePair.status == PairStatus.ACTIVE.name) {
+            if (activePair.resolvedInitiatorUid() == userId) RolePreference.INITIATOR else RolePreference.RECEIVER
+        } else {
+            RolePreference.safeParse(BuildConfig.DEFAULT_ROLE)
+        }
+
+    val isAuthoritativeInitiator: Boolean
+        get() = authoritativeRole == RolePreference.INITIATOR
+
     val rolePreference: RolePreference
-        get() = RolePreference.safeParse(profile.rolePreference)
+        get() = authoritativeRole
 
     val genderOption: GenderOption
         get() = GenderOption.safeParse(profile.gender)
@@ -94,9 +120,11 @@ data class UmboniUiState(
 
     val partnerRole: RolePreference?
         get() = activePair?.let {
-            val raw = if (it.partnerAUid == userId) it.partnerBRole else it.partnerARole
-            RolePreference.safeParse(raw)
+            if (it.resolvedInitiatorUid() == userId) RolePreference.RECEIVER else RolePreference.INITIATOR
         }
+
+    val pendingRoleTransfer: RoleTransferRequestDoc?
+        get() = roleTransferRequests.firstOrNull { it.status == RoleTransferStatus.PENDING.name }
 }
 
 class UmboniViewModel(
@@ -118,6 +146,7 @@ class UmboniViewModel(
     )
     private val _privateNotesMap = MutableStateFlow<Map<String, String>>(emptyMap())
     private val _myInvites = MutableStateFlow<List<PairInviteDoc>>(emptyList())
+    private val _roleTransferRequests = MutableStateFlow<List<RoleTransferRequestDoc>>(emptyList())
     private val _isLocked = MutableStateFlow(security.isPinEnabled())
     private val _isPinEnabled = MutableStateFlow(security.isPinEnabled())
     private val _isBiometricEnabled = MutableStateFlow(security.isBiometricEnabled())
@@ -125,6 +154,7 @@ class UmboniViewModel(
     private val _lookedUpInvite = MutableStateFlow<PairInviteDoc?>(null)
     private val _isSyncing = MutableStateFlow(false)
     private val _lastSyncMessage = MutableStateFlow<String?>(null)
+    private val _lastSyncedAtMillis = MutableStateFlow<Long?>(null)
     private val _errorMessage = MutableStateFlow<String?>(null)
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -144,8 +174,10 @@ class UmboniViewModel(
         combine(_isBiometricEnabled, _activeInviteCode, _lookedUpInvite, _isSyncing, _lastSyncMessage) { bio, code, looked, syncing, msg ->
             Quint(bio, code, looked, syncing, msg)
         },
-        _errorMessage
-    ) { a, b, c, err ->
+        combine(_roleTransferRequests, _lastSyncedAtMillis, _errorMessage) { xfers, lastTs, err ->
+            Triple(xfers, lastTs, err)
+        }
+    ) { a, b, c, d ->
         val activePair = a.second.firstOrNull { it.status == PairStatus.ACTIVE.name }
         UmboniUiState(
             userId = currentUserId,
@@ -165,7 +197,9 @@ class UmboniViewModel(
             lookedUpInvite = c.third,
             isSyncing = c.fourth,
             lastSyncMessage = c.fifth,
-            errorMessage = err
+            roleTransferRequests = d.first,
+            lastSyncedAtMillis = d.second,
+            errorMessage = d.third
         )
     }.stateIn(
         scope = viewModelScope,
@@ -220,7 +254,7 @@ class UmboniViewModel(
                     repository.mergeRemotePairs(pairs)
                 }
         }
-        // 4. Shared advances (two-way equal stream)
+        // 4. Shared advances (one-way: Initiator -> Receiver)
         listenerJobs += viewModelScope.launch {
             repository.observeRemoteAdvances(currentUserId)
                 .catch { handleStreamError("advances", it) }
@@ -233,30 +267,30 @@ class UmboniViewModel(
                                 notifier.showDiscreetNotification(
                                     doc.advanceId.hashCode(),
                                     "UMBONI",
-                                    "${doc.initiatorName} initiated an advance.",
+                                    "${doc.initiatorName} shared a new activity update.",
                                     p.discreetNotifications
                                 )
                             } else if (prev != null && prev != doc.status) {
                                 when {
-                                    doc.status == AdvanceStatus.ACCEPTED.name && doc.initiatorUid == currentUserId && p.notifyResponse ->
+                                    doc.status == AdvanceStatus.ACCEPTED.name && p.notifyResponse ->
                                         notifier.showDiscreetNotification(
                                             doc.advanceId.hashCode(),
                                             "UMBONI",
-                                            "Your advance has been accepted.",
+                                            "Shared record updated: Accepted.",
                                             p.discreetNotifications
                                         )
-                                    doc.status == AdvanceStatus.DECLINED.name && doc.initiatorUid == currentUserId && p.notifyResponse ->
+                                    doc.status == AdvanceStatus.DECLINED.name && p.notifyResponse ->
                                         notifier.showDiscreetNotification(
                                             doc.advanceId.hashCode(),
                                             "UMBONI",
-                                            "Your advance has been declined.",
+                                            "Shared record updated: Declined.",
                                             p.discreetNotifications
                                         )
-                                    doc.status == AdvanceStatus.WITHDRAWN.name && doc.receiverUid == currentUserId && p.notifyWithdraw ->
+                                    doc.status == AdvanceStatus.WITHDRAWN.name && p.notifyWithdraw ->
                                         notifier.showDiscreetNotification(
                                             doc.advanceId.hashCode(),
                                             "UMBONI",
-                                            "An advance was withdrawn.",
+                                            "Shared record updated: Withdrawn.",
                                             p.discreetNotifications
                                         )
                                 }
@@ -266,14 +300,16 @@ class UmboniViewModel(
                     lastKnownAdvanceStatuses = docs.associate { it.advanceId to it.status }.toMutableMap()
                     hasLoadedInitialAdvances = true
                     repository.mergeRemoteAdvances(docs, _privateNotesMap.value)
+                    _lastSyncedAtMillis.value = System.currentTimeMillis()
                 }
         }
-        // 5. Daily activities
+        // 5. Daily activities (Receiver receives shared items only)
         listenerJobs += viewModelScope.launch {
             repository.observeRemoteDailyActivities(currentUserId)
                 .catch { handleStreamError("daily activities", it) }
                 .collect { docs ->
                     repository.mergeRemoteDailyActivities(docs, _privateNotesMap.value)
+                    _lastSyncedAtMillis.value = System.currentTimeMillis()
                 }
         }
         // 6. My invites
@@ -282,6 +318,14 @@ class UmboniViewModel(
                 .catch { handleStreamError("invites", it) }
                 .collect { invites ->
                     _myInvites.value = invites
+                }
+        }
+        // 7. Administrative role transfer requests
+        listenerJobs += viewModelScope.launch {
+            repository.observeRoleTransferRequests(currentUserId)
+                .catch { handleStreamError("role transfers", it) }
+                .collect { requests ->
+                    _roleTransferRequests.value = requests
                 }
         }
     }
@@ -310,18 +354,25 @@ class UmboniViewModel(
         viewModelScope.launch {
             _isSyncing.value = true
             try {
-                val flushed = repository.flushOfflineQueue()
+                val activePair = uiState.value.activePair
+                val flushed = repository.flushOfflineQueue(activePair)
                 pairingManager.updateLocalIp()
+                _lastSyncedAtMillis.value = System.currentTimeMillis()
                 if (flushed > 0) {
-                    val msg = "Synchronized $flushed offline record(s)."
+                    val msg = "Synchronized $flushed offline record(s) to companion."
                     _lastSyncMessage.value = msg
                     _snackbarEvents.tryEmit(msg)
                     if (_profile.value.notifySync) {
                         notifier.showDiscreetNotification(101, "UMBONI", msg, _profile.value.discreetNotifications)
                     }
                 } else if (!silent) {
-                    _lastSyncMessage.value = "All records up to date."
-                    _snackbarEvents.tryEmit("All records up to date.")
+                    val msg = if (uiState.value.isAuthoritativeInitiator) {
+                        "All records synchronized."
+                    } else {
+                        "Companion view is up to date (read-only)."
+                    }
+                    _lastSyncMessage.value = msg
+                    _snackbarEvents.tryEmit(msg)
                 }
             } finally {
                 _isSyncing.value = false
@@ -329,13 +380,18 @@ class UmboniViewModel(
         }
     }
 
-    // ---- Advances (Equal Rights) ----
+    // ---- Advances (Flo-style: Authoritative Initiator ONLY) ----
     fun initiateAdvance(
         sharedNote: String,
         privateNote: String,
-        dateIso: String = LocalDate.now().toString()
+        dateIso: String = LocalDate.now().toString(),
+        initialStatus: AdvanceStatus = AdvanceStatus.PENDING
     ) {
         val state = uiState.value
+        if (!state.isAuthoritativeInitiator) {
+            _snackbarEvents.tryEmit("Read-only companion mode: only the Initiator can record advances.")
+            return
+        }
         viewModelScope.launch {
             val result = repository.initiateAdvance(
                 activePair = state.activePair,
@@ -344,14 +400,15 @@ class UmboniViewModel(
                 sharedNote = sharedNote,
                 privateNote = privateNote,
                 dateIso = dateIso,
-                initialStatus = AdvanceStatus.PENDING
+                initialStatus = initialStatus
             )
             result.onSuccess {
                 val msg = if (state.activePair == null) {
-                    "Advance saved locally. Pair with your partner to sync two-way."
+                    "Advance saved locally. Pair with your companion to sync."
                 } else {
-                    "Advance recorded and sent."
+                    "Advance recorded and synced to companion."
                 }
+                _lastSyncedAtMillis.value = System.currentTimeMillis()
                 _snackbarEvents.tryEmit(msg)
             }.onFailure {
                 _snackbarEvents.tryEmit(it.localizedMessage ?: "Failed to record advance.")
@@ -362,18 +419,34 @@ class UmboniViewModel(
     fun respondToAdvance(
         advance: AdvanceEntity,
         newStatus: AdvanceStatus,
-        explanation: String?
+        explanation: String?,
+        editedSharedNote: String? = null,
+        editedDateIso: String? = null
     ) {
+        val state = uiState.value
+        if (!state.isAuthoritativeInitiator) {
+            _snackbarEvents.tryEmit("Read-only companion mode: cannot modify records.")
+            return
+        }
         viewModelScope.launch {
-            val result = repository.respondToAdvance(advance, newStatus, explanation)
+            val result = repository.respondToAdvance(
+                activePair = state.activePair,
+                myUid = currentUserId,
+                advance = advance,
+                newStatus = newStatus,
+                explanation = explanation,
+                editedSharedNote = editedSharedNote,
+                editedDateIso = editedDateIso
+            )
             result.onSuccess {
                 val label = when (newStatus) {
-                    AdvanceStatus.ACCEPTED -> "Advance accepted. Remember consent can be withdrawn anytime."
-                    AdvanceStatus.DECLINED -> "Advance declined."
-                    AdvanceStatus.WITHDRAWN -> "Advance withdrawn. Record preserved."
-                    AdvanceStatus.PENDING -> "Left pending for later response."
-                    AdvanceStatus.ADVANCED -> "Status updated."
+                    AdvanceStatus.ACCEPTED -> "Record updated: Accepted."
+                    AdvanceStatus.DECLINED -> "Record updated: Declined."
+                    AdvanceStatus.WITHDRAWN -> "Record updated: Withdrawn (preserved in history)."
+                    AdvanceStatus.PENDING -> "Record updated: Pending."
+                    AdvanceStatus.ADVANCED -> "Record updated."
                 }
+                _lastSyncedAtMillis.value = System.currentTimeMillis()
                 _snackbarEvents.tryEmit(label)
             }.onFailure {
                 _snackbarEvents.tryEmit(it.localizedMessage ?: "Could not update advance.")
@@ -381,7 +454,20 @@ class UmboniViewModel(
         }
     }
 
-    // ---- Daily Activity ----
+    fun deleteAdvance(advance: AdvanceEntity) {
+        val state = uiState.value
+        if (!state.isAuthoritativeInitiator) {
+            _snackbarEvents.tryEmit("Read-only companion mode: cannot delete records.")
+            return
+        }
+        viewModelScope.launch {
+            repository.deleteAdvance(state.activePair, currentUserId, advance)
+                .onSuccess { _snackbarEvents.tryEmit("Advance record deleted.") }
+                .onFailure { _snackbarEvents.tryEmit(it.localizedMessage ?: "Could not delete advance.") }
+        }
+    }
+
+    // ---- Daily Activity (Authoritative Initiator ONLY) ----
     fun logDailyActivity(
         dateIso: String,
         activityType: DailyActivityType,
@@ -389,6 +475,10 @@ class UmboniViewModel(
         privateNote: String
     ) {
         val state = uiState.value
+        if (!state.isAuthoritativeInitiator) {
+            _snackbarEvents.tryEmit("Read-only companion mode: only the Initiator can log daily activity.")
+            return
+        }
         viewModelScope.launch {
             val result = repository.logDailyActivity(
                 myUid = currentUserId,
@@ -400,6 +490,7 @@ class UmboniViewModel(
                 privateNote = privateNote
             )
             result.onSuccess {
+                _lastSyncedAtMillis.value = System.currentTimeMillis()
                 _snackbarEvents.tryEmit("${activityType.label} logged for $dateIso.")
             }.onFailure {
                 _snackbarEvents.tryEmit(it.localizedMessage ?: "Failed to save daily activity.")
@@ -407,11 +498,76 @@ class UmboniViewModel(
         }
     }
 
+    fun deleteDailyActivity(activity: DailyActivityEntity) {
+        val state = uiState.value
+        if (!state.isAuthoritativeInitiator) {
+            _snackbarEvents.tryEmit("Read-only companion mode: cannot delete records.")
+            return
+        }
+        viewModelScope.launch {
+            repository.deleteDailyActivity(state.activePair, currentUserId, activity)
+                .onSuccess { _snackbarEvents.tryEmit("Daily record deleted.") }
+                .onFailure { _snackbarEvents.tryEmit(it.localizedMessage ?: "Could not delete daily record.") }
+        }
+    }
+
+    // ---- Administrative Role Transfer (Mutual Approval) ----
+    fun buildBackupSnapshotJson(): String {
+        val state = uiState.value
+        return repository.buildBackupSnapshotJson(state.activePair, state.advances, state.dailyActivities)
+    }
+
+    fun requestRoleTransfer(backupConfirmed: Boolean, reason: String) {
+        val state = uiState.value
+        val pair = state.activePair ?: run {
+            _snackbarEvents.tryEmit("Pair with your partner first before transferring roles.")
+            return
+        }
+        viewModelScope.launch {
+            repository.createRoleTransferRequest(pair, currentUserId, backupConfirmed, reason)
+                .onSuccess {
+                    _snackbarEvents.tryEmit("Role transfer request sent. Partner must explicitly approve.")
+                }
+                .onFailure {
+                    _snackbarEvents.tryEmit(it.localizedMessage ?: "Could not create role transfer request.")
+                }
+        }
+    }
+
+    fun respondToRoleTransfer(request: RoleTransferRequestDoc, approve: Boolean) {
+        val state = uiState.value
+        val pair = state.activePair ?: return
+        viewModelScope.launch {
+            if (approve) {
+                repository.approveAndCompleteRoleTransfer(pair, request, currentUserId)
+                    .onSuccess {
+                        _snackbarEvents.tryEmit("Role transfer approved! History and attribution preserved.")
+                    }
+                    .onFailure {
+                        _snackbarEvents.tryEmit(it.localizedMessage ?: "Could not complete role transfer.")
+                    }
+            } else {
+                val isRequester = request.requestedByUid == currentUserId
+                repository.cancelOrDeclineRoleTransfer(request, cancel = isRequester)
+                    .onSuccess {
+                        _snackbarEvents.tryEmit(if (isRequester) "Role transfer cancelled." else "Role transfer declined.")
+                    }
+                    .onFailure {
+                        _snackbarEvents.tryEmit(it.localizedMessage ?: "Could not update role transfer.")
+                    }
+            }
+        }
+    }
+
     // ---- Pairing ----
     fun generateInvite(method: ConnectionMethod = ConnectionMethod.QR_CODE) {
         val state = uiState.value
+        if (!state.isAuthoritativeInitiator) {
+            _snackbarEvents.tryEmit("Enter the Initiator's invitation code here to pair as Receiver companion.")
+            return
+        }
         viewModelScope.launch {
-            repository.createPairInvite(state.profile.displayName, state.rolePreference, method)
+            repository.createPairInvite(state.profile.displayName, RolePreference.INITIATOR, method)
                 .onSuccess { code ->
                     _activeInviteCode.value = code
                     _snackbarEvents.tryEmit("Invitation code $code ready.")
@@ -483,13 +639,17 @@ class UmboniViewModel(
 
     fun startBlePairing() {
         viewModelScope.launch {
-            val code = _activeInviteCode.value ?: run {
-                val res = repository.createPairInvite(
-                    _profile.value.displayName,
-                    RolePreference.safeParse(_profile.value.rolePreference),
-                    ConnectionMethod.BLE
-                )
-                res.getOrNull()?.also { _activeInviteCode.value = it } ?: "UMB-LOCAL"
+            val code = if (uiState.value.isAuthoritativeInitiator) {
+                _activeInviteCode.value ?: run {
+                    val res = repository.createPairInvite(
+                        _profile.value.displayName,
+                        RolePreference.INITIATOR,
+                        ConnectionMethod.BLE
+                    )
+                    res.getOrNull()?.also { _activeInviteCode.value = it } ?: "UMB-LOCAL"
+                }
+            } else {
+                "UMB-RECV"
             }
             pairingManager.startBleDiscoveryAndAdvertise(code)
         }
@@ -503,13 +663,17 @@ class UmboniViewModel(
 
     fun startHotspotHost() {
         viewModelScope.launch {
-            val code = _activeInviteCode.value ?: run {
-                val res = repository.createPairInvite(
-                    _profile.value.displayName,
-                    RolePreference.safeParse(_profile.value.rolePreference),
-                    ConnectionMethod.LOCAL_HOTSPOT
-                )
-                res.getOrNull()?.also { _activeInviteCode.value = it } ?: "UMB-LAN"
+            val code = if (uiState.value.isAuthoritativeInitiator) {
+                _activeInviteCode.value ?: run {
+                    val res = repository.createPairInvite(
+                        _profile.value.displayName,
+                        RolePreference.INITIATOR,
+                        ConnectionMethod.LOCAL_HOTSPOT
+                    )
+                    res.getOrNull()?.also { _activeInviteCode.value = it } ?: "UMB-LAN"
+                }
+            } else {
+                "UMB-RECV"
             }
             pairingManager.hostLocalHotspotHandshake(code, _profile.value.displayName) { partnerCode ->
                 lookupInvite(partnerCode)
@@ -550,12 +714,10 @@ class UmboniViewModel(
         viewModelScope.launch { repository.updateProfileFields(mapOf("gender" to gender.name)) }
     }
 
-    fun updateRolePreference(role: RolePreference) {
-        _profile.value = _profile.value.copy(rolePreference = role.name)
-        viewModelScope.launch {
-            repository.updateProfileFields(mapOf("rolePreference" to role.name))
-            _snackbarEvents.tryEmit("Dashboard role set to ${role.label}. Equal permissions unchanged.")
-        }
+    fun updateRolePreference(@Suppress("UNUSED_PARAMETER") role: RolePreference) {
+        _snackbarEvents.tryEmit(
+            "Role authority is enforced by the paired record. Use Role Transfer below for mutual-approval changes."
+        )
     }
 
     fun updateAvatar(index: Int) {

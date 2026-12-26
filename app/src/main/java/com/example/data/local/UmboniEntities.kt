@@ -57,8 +57,21 @@ data class PairEntity(
     val partnerBUid: String,
     val partnerBName: String,
     val partnerBRole: String,
+    val initiatorUid: String = "",
+    val receiverUid: String = "",
+    val lastRoleTransferId: String? = null,
     val status: String,
     val approvedByCsv: String,
     val connectionMethod: String,
     val updatedAtMillis: Long
-)
+) {
+    fun resolvedInitiatorUid(): String =
+        initiatorUid.ifBlank {
+            if (partnerARole == "INITIATOR") partnerAUid else partnerBUid
+        }
+
+    fun resolvedReceiverUid(): String =
+        receiverUid.ifBlank {
+            if (partnerARole == "INITIATOR") partnerBUid else partnerAUid
+        }
+}

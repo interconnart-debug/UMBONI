@@ -66,6 +66,7 @@ import java.util.Locale
 @Composable
 fun ReportsScreen(
     advancesCount: Int,
+    isReadOnlyCompanion: Boolean = false,
     buildReport: (ReportPeriod) -> ReportSummary,
     onMessage: (String) -> Unit
 ) {
@@ -140,11 +141,11 @@ fun ReportsScreen(
     ) {
         item {
             Text(
-                text = "Reports & Analytics",
+                text = if (isReadOnlyCompanion) "Shared Reports (Read-Only)" else "Reports & Analytics",
                 style = MaterialTheme.typography.headlineLarge
             )
             Text(
-                text = "${summary.startDateIso} to ${summary.endDateIso} • Private notes excluded",
+                text = "${summary.startDateIso} to ${summary.endDateIso} • Authorized records only • Private notes excluded",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -308,7 +309,11 @@ fun ReportsScreen(
             item {
                 EmptyHintCard(
                     title = "No transactions in this period",
-                    message = "Switch to a wider report period or log an advance on the Record tab."
+                    message = if (isReadOnlyCompanion) {
+                        "Switch to a wider report period or wait for the Initiator to sync records."
+                    } else {
+                        "Switch to a wider report period or log an advance on the Record tab."
+                    }
                 )
             }
         } else {

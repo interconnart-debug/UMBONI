@@ -21,6 +21,8 @@ import com.example.data.model.PairInviteDoc
 import com.example.data.model.PairStatus
 import com.example.data.model.PrivateNoteDoc
 import com.example.data.model.RolePreference
+import com.example.data.model.RoleTransferRequestDoc
+import com.example.data.model.RoleTransferStatus
 import com.example.data.model.SharedAdvanceDoc
 import com.example.data.model.SyncStatus
 import com.example.data.model.ThemeModeOption
@@ -47,11 +49,13 @@ import java.time.LocalDate
 import java.util.UUID
 
 /**
- * Local-first, equal-rights two-way repository backed by Room + Firebase Firestore.
+ * Local-first, one-way Flo-style repository (Primary Initiator -> Read-Only Receiver)
+ * backed by Room + Firebase Firestore.
  * Enforces:
  * - Single authoritative record ID per advance (never counted twice).
+ * - Initiator-only writes for advances and shared daily logs; Receiver is strictly read-only.
  * - Strict isolation of private notes under /users/{uid}/privateNotes/{noteId}.
- * - Action-based status transitions matching firestore.rules 1:1.
+ * - Action-based status transitions and mutual-approval role transfers matching firestore.rules 1:1.
  * - Offline queueing and automatic sync replay.
  */
 class UmboniRepository(
@@ -69,6 +73,20 @@ class UmboniRepository(
     private fun requireUserId(): String {
         return auth.currentUser?.uid
             ?: throw IllegalStateException("Please sign in with Google before accessing cloud sync.")
+    }
+
+    private fun isAuthoritativeInitiator(activePair: PairEntity?, myUid: String): Boolean {
+        return if (activePair != null && activePair.status == PairStatus.ACTIVE.name) {
+            activePair.resolvedInitiatorUid() == myUid
+        } else {
+            RolePreference.safeParse(BuildConfig.DEFAULT_ROLE) == RolePreference.INITIATOR
+        }
+    }
+
+    private fun requireAuthoritativeInitiator(activePair: PairEntity?, myUid: String) {
+        if (!isAuthoritativeInitiator(activePair, myUid)) {
+            throw SecurityException("Read-only companion mode: only the Initiator can create, edit, or delete activity records.")
+        }
     }
 
     // ---- Reactive local streams (instant offline-first UI) ----
@@ -196,7 +214,27 @@ class UmboniRepository(
         )
     }
 
-    // ---- Sync incoming remote docs into local Room cache ----
+    fun observeRoleTransferRequests(userId: String): Flow<List<RoleTransferRequestDoc>> = flow {
+        val path = "roleTransferRequests"
+        emitAll(
+            db.collection(path)
+                .whereArrayContains("memberUids", userId)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(RoleTransferRequestDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    val fsError = unwrapFirestoreError(error)
+                    if (fsError == null && error is CancellationException) throw error
+                    if (auth.currentUser?.uid == userId) {
+                        handleFirestoreError(fsError ?: error, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    // ---- Sync incoming remote docs into local Room cache (one-way Initiator -> Receiver) ----
     suspend fun mergeRemotePairs(docs: List<PairConnectionDoc>) {
         val mapped = docs.map { doc ->
             PairEntity(
@@ -207,6 +245,9 @@ class UmboniRepository(
                 partnerBUid = doc.partnerBUid,
                 partnerBName = doc.partnerBName,
                 partnerBRole = doc.partnerBRole,
+                initiatorUid = doc.resolvedInitiatorUid(),
+                receiverUid = doc.resolvedReceiverUid(),
+                lastRoleTransferId = doc.lastRoleTransferId,
                 status = doc.status,
                 approvedByCsv = doc.approvedByUids.joinToString(","),
                 connectionMethod = doc.connectionMethod,
@@ -240,7 +281,18 @@ class UmboniRepository(
                 lastSyncedAtMillis = now
             )
         }
+        val remoteIds = docs.map { it.advanceId }.toSet()
         if (merged.isNotEmpty()) dao.upsertAdvances(merged)
+        // Reconcile deletions pushed from the authoritative Initiator
+        val existingLocal = dao.getAllAdvancesOnce()
+        existingLocal.forEach { local ->
+            if (local.pairId != "local_only" &&
+                local.syncStatus == SyncStatus.SYNCED.name &&
+                local.recordId !in remoteIds
+            ) {
+                dao.deleteAdvance(local.recordId)
+            }
+        }
     }
 
     suspend fun mergeRemoteDailyActivities(docs: List<DailyActivityDoc>, privateNotesByTarget: Map<String, String>) {
@@ -260,7 +312,17 @@ class UmboniRepository(
                 syncStatus = SyncStatus.SYNCED.name
             )
         }
+        val remoteIds = docs.map { it.activityId }.toSet()
         if (merged.isNotEmpty()) dao.upsertDailyActivities(merged)
+        val existingLocal = dao.getAllDailyActivitiesOnce()
+        existingLocal.forEach { local ->
+            if (local.pairId != null &&
+                local.syncStatus == SyncStatus.SYNCED.name &&
+                local.recordId !in remoteIds
+            ) {
+                dao.deleteDailyActivity(local.recordId)
+            }
+        }
     }
 
     // ---- Profile mutations ----
@@ -331,7 +393,7 @@ class UmboniRepository(
         }
     }
 
-    // ---- Pairing: QR / Invite Code (Mutual Consent, Zero Permanent Passwords) ----
+    // ---- Pairing: Initiator generates invite; Receiver scans/enters & mutually approves ----
     suspend fun createPairInvite(
         displayName: String,
         rolePreference: RolePreference,
@@ -340,6 +402,9 @@ class UmboniRepository(
         var path = "pairInvites"
         return try {
             val uid = requireUserId()
+            check(rolePreference == RolePreference.INITIATOR) {
+                "Only the primary Initiator app can generate pairing invitations. Enter your partner's code here to pair."
+            }
             val code = generateInviteCode()
             path = "pairInvites/$code"
             val expiresAt = System.currentTimeMillis() + INVITE_TTL_MILLIS
@@ -350,7 +415,7 @@ class UmboniRepository(
             val payload = mapOf(
                 "creatorUid" to uid,
                 "creatorName" to displayName.trim().ifBlank { "Partner" }.take(60),
-                "creatorRole" to rolePreference.name,
+                "creatorRole" to RolePreference.INITIATOR.name,
                 "connectionMethod" to allowedMethod,
                 "status" to InviteStatus.OPEN.name,
                 "expiresAtMillis" to expiresAt,
@@ -412,16 +477,18 @@ class UmboniRepository(
                 return Result.success(null)
             }
 
-            // Create mutually consented pair record (creator initiated invite + responder accepted)
+            // Create mutually consented Flo-style pair record: creator is Initiator, responder is Read-Only Receiver
             val pairId = "pair_${UUID.randomUUID().toString().replace("-", "").take(16)}"
             val pairPayload = mapOf(
                 "memberUids" to listOf(invite.creatorUid, uid),
                 "partnerAUid" to invite.creatorUid,
                 "partnerAName" to invite.creatorName.take(60),
-                "partnerARole" to invite.creatorRole,
+                "partnerARole" to RolePreference.INITIATOR.name,
                 "partnerBUid" to uid,
                 "partnerBName" to safeMyName,
-                "partnerBRole" to myRole.name,
+                "partnerBRole" to RolePreference.RECEIVER.name,
+                "initiatorUid" to invite.creatorUid,
+                "receiverUid" to uid,
                 "status" to PairStatus.ACTIVE.name,
                 "approvedByUids" to listOf(invite.creatorUid, uid),
                 "connectionMethod" to invite.connectionMethod,
@@ -441,6 +508,7 @@ class UmboniRepository(
             db.collection("users").document(uid).update(
                 mapOf(
                     "activePairId" to pairId,
+                    "rolePreference" to RolePreference.RECEIVER.name,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -449,10 +517,12 @@ class UmboniRepository(
                     pairId = pairId,
                     partnerAUid = invite.creatorUid,
                     partnerAName = invite.creatorName,
-                    partnerARole = invite.creatorRole,
+                    partnerARole = RolePreference.INITIATOR.name,
                     partnerBUid = uid,
                     partnerBName = safeMyName,
-                    partnerBRole = myRole.name,
+                    partnerBRole = RolePreference.RECEIVER.name,
+                    initiatorUid = invite.creatorUid,
+                    receiverUid = uid,
                     status = PairStatus.ACTIVE.name,
                     approvedByCsv = "${invite.creatorUid},$uid",
                     connectionMethod = invite.connectionMethod,
@@ -506,7 +576,173 @@ class UmboniRepository(
         }
     }
 
-    // ---- Advances (Equal initiation & response rights, single record ID) ----
+    // ---- Secure Administrative Role Transfer (Mutual Approval + Atomic Swap) ----
+    suspend fun createRoleTransferRequest(
+        activePair: PairEntity,
+        myUid: String,
+        backupConfirmed: Boolean,
+        reason: String?
+    ): Result<String> {
+        val requestId = "xfer_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val path = "roleTransferRequests/$requestId"
+        return try {
+            val uid = requireUserId()
+            check(uid == myUid) { "Account mismatch." }
+            check(activePair.status == PairStatus.ACTIVE.name) { "Pair must be active to transfer roles." }
+            require(backupConfirmed) { "Please export or confirm a backup snapshot before requesting role transfer." }
+            val currentInitiator = activePair.resolvedInitiatorUid()
+            val currentReceiver = activePair.resolvedReceiverUid()
+            val payload = mutableMapOf<String, Any>(
+                "pairId" to activePair.pairId,
+                "memberUids" to listOf(activePair.partnerAUid, activePair.partnerBUid),
+                "fromInitiatorUid" to currentInitiator,
+                "toInitiatorUid" to currentReceiver,
+                "requestedByUid" to uid,
+                "status" to RoleTransferStatus.PENDING.name,
+                "approvedByUids" to listOf(uid),
+                "backupConfirmed" to true,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            reason?.trim()?.takeIf { it.isNotEmpty() }?.take(300)?.let { payload["reason"] = it }
+            db.collection("roleTransferRequests").document(requestId).set(payload).await()
+            Result.success(requestId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun cancelOrDeclineRoleTransfer(request: RoleTransferRequestDoc, cancel: Boolean): Result<Unit> {
+        val path = "roleTransferRequests/${request.requestId}"
+        return try {
+            requireUserId()
+            val targetStatus = if (cancel) RoleTransferStatus.CANCELLED.name else RoleTransferStatus.DECLINED.name
+            db.collection("roleTransferRequests").document(request.requestId).update(
+                mapOf(
+                    "status" to targetStatus,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun approveAndCompleteRoleTransfer(
+        activePair: PairEntity,
+        request: RoleTransferRequestDoc,
+        myUid: String
+    ): Result<Unit> {
+        val path = "roleTransferRequests/${request.requestId}"
+        return try {
+            val uid = requireUserId()
+            check(uid == myUid)
+            check(uid != request.requestedByUid) { "Both partners must approve the role transfer." }
+            check(request.status == RoleTransferStatus.PENDING.name) { "This transfer request is no longer pending." }
+            val newInitiatorUid = request.toInitiatorUid
+            val newReceiverUid = request.fromInitiatorUid
+            val newPartnerARole = if (activePair.partnerAUid == newInitiatorUid) RolePreference.INITIATOR.name else RolePreference.RECEIVER.name
+            val newPartnerBRole = if (activePair.partnerBUid == newInitiatorUid) RolePreference.INITIATOR.name else RolePreference.RECEIVER.name
+
+            val batch = db.batch()
+            val reqRef = db.collection("roleTransferRequests").document(request.requestId)
+            val pairRef = db.collection("pairs").document(activePair.pairId)
+
+            batch.update(
+                reqRef,
+                mapOf(
+                    "status" to RoleTransferStatus.COMPLETED.name,
+                    "approvedByUids" to listOf(request.requestedByUid, uid),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                pairRef,
+                mapOf(
+                    "initiatorUid" to newInitiatorUid,
+                    "receiverUid" to newReceiverUid,
+                    "partnerARole" to newPartnerARole,
+                    "partnerBRole" to newPartnerBRole,
+                    "lastRoleTransferId" to request.requestId,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            dao.upsertPair(
+                activePair.copy(
+                    initiatorUid = newInitiatorUid,
+                    receiverUid = newReceiverUid,
+                    partnerARole = newPartnerARole,
+                    partnerBRole = newPartnerBRole,
+                    lastRoleTransferId = request.requestId,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun buildBackupSnapshotJson(
+        pair: PairEntity?,
+        advances: List<AdvanceEntity>,
+        dailyActivities: List<DailyActivityEntity>
+    ): String {
+        val root = JSONObject()
+        root.put("exportedAtMillis", System.currentTimeMillis())
+        pair?.let {
+            root.put(
+                "pair",
+                JSONObject().apply {
+                    put("pairId", it.pairId)
+                    put("initiatorUid", it.resolvedInitiatorUid())
+                    put("receiverUid", it.resolvedReceiverUid())
+                    put("status", it.status)
+                }
+            )
+        }
+        val advArr = org.json.JSONArray()
+        advances.forEach { a ->
+            advArr.put(
+                JSONObject().apply {
+                    put("recordId", a.recordId)
+                    put("dateIso", a.dateIso)
+                    put("initiatorUid", a.initiatorUid)
+                    put("receiverUid", a.receiverUid)
+                    put("status", a.status)
+                    put("sharedNote", a.sharedNote ?: "")
+                    put("responseExplanation", a.responseExplanation ?: "")
+                }
+            )
+        }
+        root.put("advances", advArr)
+        val dayArr = org.json.JSONArray()
+        dailyActivities.forEach { d ->
+            dayArr.put(
+                JSONObject().apply {
+                    put("recordId", d.recordId)
+                    put("dateIso", d.dateIso)
+                    put("activityType", d.activityType)
+                    put("shareWithPartner", d.shareWithPartner)
+                }
+            )
+        }
+        root.put("dailyActivities", dayArr)
+        return root.toString(2)
+    }
+
+    // ---- Advances (Flo-style: Authoritative Initiator ONLY; Receiver is Read-Only) ----
     suspend fun initiateAdvance(
         activePair: PairEntity?,
         myUid: String,
@@ -516,6 +752,11 @@ class UmboniRepository(
         dateIso: String = LocalDate.now().toString(),
         initialStatus: AdvanceStatus = AdvanceStatus.PENDING
     ): Result<AdvanceEntity> {
+        try {
+            requireAuthoritativeInitiator(activePair, myUid)
+        } catch (e: SecurityException) {
+            return Result.failure(e)
+        }
         val recordId = "adv_${UUID.randomUUID().toString().replace("-", "").take(20)}"
         val now = System.currentTimeMillis()
         val partnerUid = if (activePair != null) {
@@ -526,7 +767,7 @@ class UmboniRepository(
         val partnerName = if (activePair != null) {
             if (activePair.partnerAUid == myUid) activePair.partnerBName else activePair.partnerAName
         } else {
-            "Unpaired partner"
+            "Partner"
         }
         val pairId = activePair?.pairId ?: "local_only"
         val cleanShared = sharedNote?.trim()?.takeIf { it.isNotEmpty() }?.take(500)
@@ -552,7 +793,6 @@ class UmboniRepository(
         )
         dao.upsertAdvance(localEntity)
 
-        // If not paired yet, store locally & save private note encrypted
         if (activePair == null || activePair.status != PairStatus.ACTIVE.name) {
             if (cleanPrivate != null) {
                 savePrivateNoteRemote(myUid, "ADVANCE", recordId, cleanPrivate)
@@ -598,14 +838,27 @@ class UmboniRepository(
     }
 
     suspend fun respondToAdvance(
+        activePair: PairEntity?,
+        myUid: String,
         advance: AdvanceEntity,
         newStatus: AdvanceStatus,
-        explanation: String?
+        explanation: String?,
+        editedSharedNote: String? = null,
+        editedDateIso: String? = null
     ): Result<AdvanceEntity> {
+        try {
+            requireAuthoritativeInitiator(activePair, myUid)
+        } catch (e: SecurityException) {
+            return Result.failure(e)
+        }
         val now = System.currentTimeMillis()
         val cleanExplanation = explanation?.trim()?.takeIf { it.isNotEmpty() }?.take(500)
+        val cleanSharedNote = editedSharedNote?.trim()?.take(500)
+        val targetDate = editedDateIso?.takeIf { Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(it) } ?: advance.dateIso
         val updatedLocal = advance.copy(
             status = newStatus.name,
+            sharedNote = if (editedSharedNote != null) cleanSharedNote?.takeIf { it.isNotEmpty() } else advance.sharedNote,
+            dateIso = targetDate,
             responseExplanation = cleanExplanation ?: advance.responseExplanation,
             responseTimeMillis = now,
             updatedAtMillis = now,
@@ -619,12 +872,16 @@ class UmboniRepository(
 
         return try {
             requireUserId()
-            val updateMap = mapOf(
+            val updateMap = mutableMapOf<String, Any>(
                 "status" to newStatus.name,
-                "responseExplanation" to cleanExplanation,
+                "dateIso" to targetDate,
                 "responseTimeMillis" to now,
                 "updatedAt" to FieldValue.serverTimestamp()
-            ).filterValues { it != null }
+            )
+            if (cleanExplanation != null) updateMap["responseExplanation"] = cleanExplanation
+            if (editedSharedNote != null && !cleanSharedNote.isNullOrEmpty()) {
+                updateMap["sharedNote"] = cleanSharedNote
+            }
             db.collection("advances").document(advance.recordId).update(updateMap).await()
             val synced = updatedLocal.copy(
                 syncStatus = SyncStatus.SYNCED.name,
@@ -641,7 +898,28 @@ class UmboniRepository(
         }
     }
 
-    // ---- Daily Activity Tracking (separate from shared advance transactions) ----
+    suspend fun deleteAdvance(
+        activePair: PairEntity?,
+        myUid: String,
+        advance: AdvanceEntity
+    ): Result<Unit> {
+        return try {
+            requireAuthoritativeInitiator(activePair, myUid)
+            dao.deleteAdvance(advance.recordId)
+            if (advance.pairId != "local_only") {
+                requireUserId()
+                db.collection("advances").document(advance.recordId).delete().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "advances/${advance.recordId}")
+            Result.failure(e)
+        }
+    }
+
+    // ---- Daily Activity Tracking (Authoritative Initiator ONLY; Receiver Read-Only) ----
     suspend fun logDailyActivity(
         myUid: String,
         myName: String,
@@ -651,10 +929,16 @@ class UmboniRepository(
         shareWithPartner: Boolean,
         privateNote: String?
     ): Result<DailyActivityEntity> {
+        try {
+            requireAuthoritativeInitiator(activePair, myUid)
+        } catch (e: SecurityException) {
+            return Result.failure(e)
+        }
         val recordId = "day_${myUid.take(8)}_${dateIso.replace("-", "")}_${activityType.name.lowercase()}"
         val now = System.currentTimeMillis()
         val cleanPrivate = privateNote?.trim()?.takeIf { it.isNotEmpty() }?.take(1000)
-        val canShare = shareWithPartner && activePair != null && activePair.status == PairStatus.ACTIVE.name
+        val hasActivePair = activePair != null && activePair.status == PairStatus.ACTIVE.name
+        val canShare = shareWithPartner && hasActivePair
         val partnerUid = if (canShare && activePair != null) {
             if (activePair.partnerAUid == myUid) activePair.partnerBUid else activePair.partnerAUid
         } else null
@@ -662,7 +946,7 @@ class UmboniRepository(
 
         val localEntity = DailyActivityEntity(
             recordId = recordId,
-            pairId = if (canShare) activePair?.pairId else null,
+            pairId = if (hasActivePair) activePair?.pairId else null,
             ownerUid = myUid,
             ownerName = myName.take(60),
             dateIso = dateIso,
@@ -717,6 +1001,27 @@ class UmboniRepository(
         }
     }
 
+    suspend fun deleteDailyActivity(
+        activePair: PairEntity?,
+        myUid: String,
+        activity: DailyActivityEntity
+    ): Result<Unit> {
+        return try {
+            requireAuthoritativeInitiator(activePair, myUid)
+            dao.deleteDailyActivity(activity.recordId)
+            if (activity.pairId != null) {
+                requireUserId()
+                db.collection("dailyActivities").document(activity.recordId).delete().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "dailyActivities/${activity.recordId}")
+            Result.failure(e)
+        }
+    }
+
     // ---- Private notes strictly stored under /users/{uid}/privateNotes ----
     suspend fun savePrivateNoteRemote(ownerUid: String, targetType: String, targetId: String, content: String): Result<Unit> {
         val noteId = "note_${targetType.lowercase()}_$targetId"
@@ -753,12 +1058,15 @@ class UmboniRepository(
         }
     }
 
-    // ---- Offline Queue Replay ----
-    suspend fun flushOfflineQueue(): Int {
+    // ---- Offline Queue Replay (One-way: Initiator pushes writes; Receiver is read-only) ----
+    suspend fun flushOfflineQueue(activePair: PairEntity? = null): Int {
+        val uid = auth.currentUser?.uid ?: return 0
+        if (!isAuthoritativeInitiator(activePair, uid)) {
+            return 0
+        }
         val pending = dao.getPendingQueue()
         if (pending.isEmpty()) return 0
         var syncedCount = 0
-        val uid = auth.currentUser?.uid ?: return 0
 
         for (item in pending) {
             try {

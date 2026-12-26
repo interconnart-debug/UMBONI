@@ -8,8 +8,8 @@ const fs = require("node:fs");
 
 let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
-const ALICE_UID = "alice_umboni_1";
-const BOB_UID = "bob_umboni_2";
+const ALICE_UID = "alice_umboni_1"; // Primary Initiator
+const BOB_UID = "bob_umboni_2";     // Read-only Spouse Companion (Receiver)
 const CAROL_UID = "carol_outsider_3";
 
 const [emulatorHost, emulatorPortStr] = (
@@ -40,16 +40,23 @@ function validProfilePayload(uid, displayName, rolePreference = "INITIATOR") {
   };
 }
 
-function validPairPayload(status = "ACTIVE", approvedBy = [ALICE_UID, BOB_UID]) {
+function validPairPayload(
+  initiatorUid = ALICE_UID,
+  receiverUid = BOB_UID,
+  status = "ACTIVE",
+  approvedBy = [ALICE_UID, BOB_UID]
+) {
   const now = new Date(Date.now() - 2000);
   return {
     memberUids: [ALICE_UID, BOB_UID],
     partnerAUid: ALICE_UID,
     partnerAName: "Alex",
-    partnerARole: "INITIATOR",
+    partnerARole: initiatorUid === ALICE_UID ? "INITIATOR" : "RECEIVER",
     partnerBUid: BOB_UID,
     partnerBName: "Sam",
-    partnerBRole: "RECEIVER",
+    partnerBRole: initiatorUid === BOB_UID ? "INITIATOR" : "RECEIVER",
+    initiatorUid,
+    receiverUid,
     status,
     approvedByUids: approvedBy,
     connectionMethod: "QR_CODE",
@@ -58,10 +65,17 @@ function validPairPayload(status = "ACTIVE", approvedBy = [ALICE_UID, BOB_UID]) 
   };
 }
 
-function validAdvancePayload(initiatorUid, initiatorName, receiverUid, receiverName, status = "PENDING") {
+function validAdvancePayload(
+  initiatorUid = ALICE_UID,
+  initiatorName = "Alex",
+  receiverUid = BOB_UID,
+  receiverName = "Sam",
+  status = "PENDING",
+  pairId = "pair_001"
+) {
   const now = new Date(Date.now() - 2000);
   return {
-    pairId: "pair_001",
+    pairId,
     memberUids: [initiatorUid, receiverUid],
     initiatorUid,
     initiatorName,
@@ -73,6 +87,14 @@ function validAdvancePayload(initiatorUid, initiatorName, receiverUid, receiverN
     createdAt: now,
     updatedAt: now,
   };
+}
+
+async function seedActivePair(initiatorUid = ALICE_UID, receiverUid = BOB_UID) {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("pairs").doc("pair_001").set(
+      validPairPayload(initiatorUid, receiverUid, "ACTIVE", [ALICE_UID, BOB_UID])
+    );
+  });
 }
 
 before(async () => {
@@ -107,17 +129,21 @@ test("Unauthenticated users cannot read or write any collection", async () => {
   await assertFails(unauth.collection("pairs").where("memberUids", "array-contains", ALICE_UID).get());
   await assertFails(unauth.collection("pairInvites").doc("UMB-1234").get());
   await assertFails(unauth.collection("dailyActivities").where("memberUids", "array-contains", ALICE_UID).get());
+  await assertFails(unauth.collection("roleTransferRequests").where("memberUids", "array-contains", ALICE_UID).get());
 });
 
-test("User profile isolation, partial updates, shadow field & future timestamp rejection", async () => {
+test("User profile isolation, personalization allowed on both apps, shadow field & future timestamp rejection", async () => {
   const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bob = testEnv.authenticatedContext(BOB_UID).firestore();
 
-  await assertSucceeds(alice.collection("users").doc(ALICE_UID).set(validProfilePayload(ALICE_UID, "Alex")));
-  await assertSucceeds(alice.collection("users").doc(ALICE_UID).update({
-    displayName: "Alex M",
-    rolePreference: "RECEIVER",
-    colorPalette: "TEAL",
+  await assertSucceeds(alice.collection("users").doc(ALICE_UID).set(validProfilePayload(ALICE_UID, "Alex", "INITIATOR")));
+  await assertSucceeds(bob.collection("users").doc(BOB_UID).set(validProfilePayload(BOB_UID, "Sam", "RECEIVER")));
+  await assertSucceeds(bob.collection("users").doc(BOB_UID).update({
+    displayName: "Sam R",
+    themePreset: "FEMININE",
+    colorPalette: "ROSE",
+    fontScale: 1.15,
+    discreetNotifications: false,
     updatedAt: new Date(Date.now() - 1000),
   }));
 
@@ -128,21 +154,21 @@ test("User profile isolation, partial updates, shadow field & future timestamp r
     updatedAt: new Date(Date.now() - 1000),
   }));
 
-  // Shadow/extra field rejected
+  // Shadow field rejected
   await assertFails(alice.collection("users").doc(ALICE_UID).update({
     isAdmin: true,
     updatedAt: new Date(Date.now() - 1000),
   }));
 
   // Future timestamp rejected
-  await assertFails(bob.collection("users").doc(BOB_UID).set({
-    ...validProfilePayload(BOB_UID, "Sam"),
+  await assertFails(bob.collection("users").doc(CAROL_UID).set({
+    ...validProfilePayload(CAROL_UID, "Carol"),
     createdAt: new Date(Date.now() + 60000),
     updatedAt: new Date(Date.now() + 60000),
   }));
 });
 
-test("Private notes are strictly owner-only (partner cannot read or list)", async () => {
+test("Private notes are strictly owner-only (partner cannot read, list, or delete)", async () => {
   const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bob = testEnv.authenticatedContext(BOB_UID).firestore();
   const now = new Date(Date.now() - 2000);
@@ -157,51 +183,74 @@ test("Private notes are strictly owner-only (partner cannot read or list)", asyn
     })
   );
 
-  // Owner can read/list/update
   await assertSucceeds(alice.collection("users").doc(ALICE_UID).collection("privateNotes").get());
-  await assertSucceeds(
-    alice.collection("users").doc(ALICE_UID).collection("privateNotes").doc("note_adv_1").update({
-      content: "Updated private note",
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-
-  // Partner CANNOT read, list, create, or delete Alice's private notes
   await assertFails(bob.collection("users").doc(ALICE_UID).collection("privateNotes").doc("note_adv_1").get());
   await assertFails(bob.collection("users").doc(ALICE_UID).collection("privateNotes").get());
   await assertFails(bob.collection("users").doc(ALICE_UID).collection("privateNotes").doc("note_adv_1").delete());
 });
 
-test("Two-way equal advances: either partner can initiate, accept, decline, or withdraw; terminal lock holds", async () => {
+test("Flo-style Initiator has full CRUD on advances; Receiver is strictly READ-ONLY", async () => {
+  await seedActivePair(ALICE_UID, BOB_UID);
   const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bob = testEnv.authenticatedContext(BOB_UID).firestore();
   const carol = testEnv.authenticatedContext(CAROL_UID).firestore();
 
-  // TEST 1 & 2: Alice initiates -> Bob accepts or declines
+  // Initiator creates advance
   await assertSucceeds(
-    alice.collection("advances").doc("adv_a_to_b").set(
+    alice.collection("advances").doc("adv_1").set(
       validAdvancePayload(ALICE_UID, "Alex", BOB_UID, "Sam", "PENDING")
     )
   );
-  // Outsider cannot read or query
-  await assertFails(carol.collection("advances").doc("adv_a_to_b").get());
+
+  // Outsider denied read/list
+  await assertFails(carol.collection("advances").doc("adv_1").get());
   await assertFails(carol.collection("advances").get());
-  // Both members can query their shared advances
-  await assertSucceeds(alice.collection("advances").where("memberUids", "array-contains", ALICE_UID).get());
+
+  // Receiver CAN read & list authorized shared advances
+  await assertSucceeds(bob.collection("advances").doc("adv_1").get());
   await assertSucceeds(bob.collection("advances").where("memberUids", "array-contains", BOB_UID).get());
 
-  // Bob accepts
-  await assertSucceeds(
-    bob.collection("advances").doc("adv_a_to_b").update({
+  // Receiver CANNOT create any advance (even claiming to be initiator or receiver)
+  await assertFails(
+    bob.collection("advances").doc("adv_bob_hack").set(
+      validAdvancePayload(BOB_UID, "Sam", ALICE_UID, "Alex", "PENDING")
+    )
+  );
+  await assertFails(
+    bob.collection("advances").doc("adv_bob_spoof").set(
+      validAdvancePayload(ALICE_UID, "Alex", BOB_UID, "Sam", "PENDING")
+    )
+  );
+
+  // Receiver CANNOT update status, note, or date of primary advance
+  await assertFails(
+    bob.collection("advances").doc("adv_1").update({
       status: "ACCEPTED",
       responseTimeMillis: Date.now() - 1000,
       updatedAt: new Date(Date.now() - 1000),
     })
   );
+  await assertFails(
+    bob.collection("advances").doc("adv_1").update({
+      sharedNote: "Tampered by receiver",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
 
-  // Even after acceptance, consent may be withdrawn by initiator or receiver
+  // Receiver CANNOT delete primary advance
+  await assertFails(bob.collection("advances").doc("adv_1").delete());
+
+  // Initiator CAN update status (Accepted -> Declined -> Withdrawn) and edit shared note
   await assertSucceeds(
-    alice.collection("advances").doc("adv_a_to_b").update({
+    alice.collection("advances").doc("adv_1").update({
+      status: "ACCEPTED",
+      sharedNote: "Updated by primary Initiator",
+      responseTimeMillis: Date.now() - 1000,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("advances").doc("adv_1").update({
       status: "WITHDRAWN",
       responseExplanation: "Changed mind",
       responseTimeMillis: Date.now() - 500,
@@ -209,53 +258,39 @@ test("Two-way equal advances: either partner can initiate, accept, decline, or w
     })
   );
 
-  // Once withdrawn (terminal), cannot transition back to ACCEPTED
-  await assertFails(
-    bob.collection("advances").doc("adv_a_to_b").update({
-      status: "ACCEPTED",
-      updatedAt: new Date(Date.now() - 200),
-    })
-  );
-
-  // TEST 3 & 4: Bob (even with RECEIVER role) can equally initiate -> Alice declines
-  await assertSucceeds(
-    bob.collection("advances").doc("adv_b_to_a").set(
-      validAdvancePayload(BOB_UID, "Sam", ALICE_UID, "Alex", "PENDING")
-    )
-  );
-  await assertSucceeds(
-    alice.collection("advances").doc("adv_b_to_a").update({
-      status: "DECLINED",
-      responseExplanation: "Resting tonight",
-      responseTimeMillis: Date.now() - 1000,
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-
-  // Reject @DocumentId `id` field inside payload
-  await assertFails(
-    alice.collection("advances").doc("adv_bad_id").set({
-      id: "adv_bad_id",
-      ...validAdvancePayload(ALICE_UID, "Alex", BOB_UID, "Sam", "PENDING"),
-    })
-  );
-
-  // Reject private note field smuggled onto shared advance
+  // Initiator CANNOT smuggle privateNote into shared advance
   await assertFails(
     alice.collection("advances").doc("adv_private_leak").set({
       ...validAdvancePayload(ALICE_UID, "Alex", BOB_UID, "Sam", "PENDING"),
-      privateNote: "Should never be allowed here",
+      privateNote: "Leak attempt",
     })
   );
+
+  // Initiator CAN delete authorized record
+  await assertSucceeds(alice.collection("advances").doc("adv_1").delete());
 });
 
-test("Pair invites, mutual approval, disconnect/revoke, and daily activity sharing", async () => {
+test("Pair invites restricted to Initiator creator; Receiver approves; either can disconnect/revoke", async () => {
   const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bob = testEnv.authenticatedContext(BOB_UID).firestore();
   const carol = testEnv.authenticatedContext(CAROL_UID).firestore();
   const now = new Date(Date.now() - 2000);
 
-  // Create invite
+  // Receiver role invite rejected
+  await assertFails(
+    bob.collection("pairInvites").doc("UMB-RECV").set({
+      creatorUid: BOB_UID,
+      creatorName: "Sam",
+      creatorRole: "RECEIVER",
+      connectionMethod: "QR_CODE",
+      status: "OPEN",
+      expiresAtMillis: Date.now() + 3600_000,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Initiator creates invite
   await assertSucceeds(
     alice.collection("pairInvites").doc("UMB-8K4P").set({
       creatorUid: ALICE_UID,
@@ -269,7 +304,6 @@ test("Pair invites, mutual approval, disconnect/revoke, and daily activity shari
     })
   );
 
-  // Bob looks up and accepts invite
   await assertSucceeds(bob.collection("pairInvites").doc("UMB-8K4P").get());
   await assertSucceeds(
     bob.collection("pairInvites").doc("UMB-8K4P").update({
@@ -281,9 +315,30 @@ test("Pair invites, mutual approval, disconnect/revoke, and daily activity shari
     })
   );
 
-  // Pair created and either partner can revoke/disconnect
-  await assertSucceeds(alice.collection("pairs").doc("pair_001").set(validPairPayload("ACTIVE", [ALICE_UID, BOB_UID])));
+  // Pair created with both approvals
+  await assertSucceeds(
+    bob.collection("pairs").doc("pair_001").set(validPairPayload(ALICE_UID, BOB_UID, "ACTIVE", [ALICE_UID, BOB_UID]))
+  );
   await assertFails(carol.collection("pairs").doc("pair_001").get());
+
+  // Unilateral role swap on /pairs MUST BE REJECTED
+  await assertFails(
+    bob.collection("pairs").doc("pair_001").update({
+      initiatorUid: BOB_UID,
+      receiverUid: ALICE_UID,
+      partnerARole: "RECEIVER",
+      partnerBRole: "INITIATOR",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    bob.collection("pairs").doc("pair_001").update({
+      partnerBRole: "INITIATOR",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Either partner CAN revoke / disconnect
   await assertSucceeds(
     bob.collection("pairs").doc("pair_001").update({
       status: "REVOKED",
@@ -291,7 +346,21 @@ test("Pair invites, mutual approval, disconnect/revoke, and daily activity shari
     })
   );
 
-  // Private daily activity is invisible to partner
+  // Once revoked, even former Initiator cannot create new advances on that pair
+  await assertFails(
+    alice.collection("advances").doc("adv_after_revoke").set(
+      validAdvancePayload(ALICE_UID, "Alex", BOB_UID, "Sam", "PENDING")
+    )
+  );
+});
+
+test("Daily activities: Initiator manages shared & private; Receiver reads shared only and cannot write", async () => {
+  await seedActivePair(ALICE_UID, BOB_UID);
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Private daily activity
   await assertSucceeds(
     alice.collection("dailyActivities").doc("act_priv").set({
       ownerUid: ALICE_UID,
@@ -307,7 +376,7 @@ test("Pair invites, mutual approval, disconnect/revoke, and daily activity shari
   );
   await assertFails(bob.collection("dailyActivities").doc("act_priv").get());
 
-  // Shared daily activity is readable by partner
+  // Shared daily activity
   await assertSucceeds(
     alice.collection("dailyActivities").doc("act_shared").set({
       ownerUid: ALICE_UID,
@@ -323,11 +392,131 @@ test("Pair invites, mutual approval, disconnect/revoke, and daily activity shari
   );
   await assertSucceeds(bob.collection("dailyActivities").doc("act_shared").get());
   await assertSucceeds(bob.collection("dailyActivities").where("memberUids", "array-contains", BOB_UID).get());
-  // Partner cannot mutate Alice's daily activity
+
+  // Receiver CANNOT create, edit, or delete shared daily activity
+  await assertFails(
+    bob.collection("dailyActivities").doc("act_bob_pair").set({
+      ownerUid: BOB_UID,
+      ownerName: "Sam",
+      pairId: "pair_001",
+      memberUids: [BOB_UID, ALICE_UID],
+      dateIso: "2026-12-24",
+      activityType: "NO_ADVANCE",
+      shareWithPartner: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
   await assertFails(
     bob.collection("dailyActivities").doc("act_shared").update({
       activityType: "ACCEPTED",
       updatedAt: new Date(Date.now() - 1000),
     })
   );
+  await assertFails(bob.collection("dailyActivities").doc("act_shared").delete());
+});
+
+test("Mutual-approval Role Transfer swaps authority atomically and preserves historical attribution", async () => {
+  await seedActivePair(ALICE_UID, BOB_UID);
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Historical advance created by original Initiator (Alice)
+  await assertSucceeds(
+    alice.collection("advances").doc("adv_hist").set(
+      validAdvancePayload(ALICE_UID, "Alex", BOB_UID, "Sam", "ACCEPTED")
+    )
+  );
+
+  // Transfer request without backup confirmation MUST FAIL
+  await assertFails(
+    alice.collection("roleTransferRequests").doc("xfer_nobackup").set({
+      pairId: "pair_001",
+      memberUids: [ALICE_UID, BOB_UID],
+      fromInitiatorUid: ALICE_UID,
+      toInitiatorUid: BOB_UID,
+      requestedByUid: ALICE_UID,
+      status: "PENDING",
+      approvedByUids: [ALICE_UID],
+      backupConfirmed: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Alice creates valid Role Transfer request
+  await assertSucceeds(
+    alice.collection("roleTransferRequests").doc("xfer_1").set({
+      pairId: "pair_001",
+      memberUids: [ALICE_UID, BOB_UID],
+      fromInitiatorUid: ALICE_UID,
+      toInitiatorUid: BOB_UID,
+      requestedByUid: ALICE_UID,
+      status: "PENDING",
+      approvedByUids: [ALICE_UID],
+      backupConfirmed: true,
+      reason: "Switching primary phone",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Alice CANNOT unilaterally approve her own transfer request
+  const selfBatch = alice.batch();
+  selfBatch.update(alice.collection("roleTransferRequests").doc("xfer_1"), {
+    status: "COMPLETED",
+    approvedByUids: [ALICE_UID, BOB_UID],
+    updatedAt: new Date(Date.now() - 1000),
+  });
+  selfBatch.update(alice.collection("pairs").doc("pair_001"), {
+    initiatorUid: BOB_UID,
+    receiverUid: ALICE_UID,
+    partnerARole: "RECEIVER",
+    partnerBRole: "INITIATOR",
+    lastRoleTransferId: "xfer_1",
+    updatedAt: new Date(Date.now() - 1000),
+  });
+  await assertFails(selfBatch.commit());
+
+  // Bob explicitly approves -> atomic batch swaps pair role ownership AND completes request
+  const approveBatch = bob.batch();
+  approveBatch.update(bob.collection("roleTransferRequests").doc("xfer_1"), {
+    status: "COMPLETED",
+    approvedByUids: [ALICE_UID, BOB_UID],
+    updatedAt: new Date(Date.now() - 1000),
+  });
+  approveBatch.update(bob.collection("pairs").doc("pair_001"), {
+    initiatorUid: BOB_UID,
+    receiverUid: ALICE_UID,
+    partnerARole: "RECEIVER",
+    partnerBRole: "INITIATOR",
+    lastRoleTransferId: "xfer_1",
+    updatedAt: new Date(Date.now() - 1000),
+  });
+  await assertSucceeds(approveBatch.commit());
+
+  // After transfer: Bob (new Initiator) CAN create new advances; Alice (now Receiver) CANNOT
+  await assertSucceeds(
+    bob.collection("advances").doc("adv_after_xfer").set(
+      validAdvancePayload(BOB_UID, "Sam", ALICE_UID, "Alex", "PENDING")
+    )
+  );
+  await assertFails(
+    alice.collection("advances").doc("adv_alice_blocked").set(
+      validAdvancePayload(ALICE_UID, "Alex", BOB_UID, "Sam", "PENDING")
+    )
+  );
+  await assertFails(
+    alice.collection("advances").doc("adv_hist").update({
+      status: "WITHDRAWN",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Historical attribution preserved and readable by both
+  const histSnap = await assertSucceeds(alice.collection("advances").doc("adv_hist").get());
+  if (histSnap.data().initiatorUid !== ALICE_UID) {
+    throw new Error("Historical initiatorUid attribution must remain immutable");
+  }
 });

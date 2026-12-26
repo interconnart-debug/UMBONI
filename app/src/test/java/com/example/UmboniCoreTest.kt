@@ -5,9 +5,14 @@ import com.example.data.export.OoxmlReportExporter
 import com.example.data.export.ReportAnalytics
 import com.example.data.local.AdvanceEntity
 import com.example.data.local.DailyActivityEntity
+import com.example.data.local.PairEntity
 import com.example.data.model.AdvanceStatus
 import com.example.data.model.DailyActivityType
+import com.example.data.model.PairConnectionDoc
 import com.example.data.model.ReportPeriod
+import com.example.data.model.RolePreference
+import com.example.ui.UmboniTab
+import com.example.ui.UmboniUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -54,7 +59,7 @@ class UmboniCoreTest {
     )
 
     @Test
-    fun `TEST 1 to 7 and 14 - two-way advances deduplicated by unique recordId`() {
+    fun `TEST 1 to 7 and 14 - advances deduplicated by unique recordId`() {
         val aToB = makeAdvance("adv_1", "uid_a", "Alex", "uid_b", "Sam", AdvanceStatus.ACCEPTED, "2026-12-20", privateNote = "TOP_SECRET_A")
         val aToBDuplicate = aToB.copy() // Simulate mirror arrival from two-way sync
         val aToBDeclined = makeAdvance("adv_2", "uid_a", "Alex", "uid_b", "Sam", AdvanceStatus.DECLINED, "2026-12-21")
@@ -150,6 +155,92 @@ class UmboniCoreTest {
         assertTrue(matrix[6][6])
         // Center of top-left finder (3,3) must be dark
         assertTrue(matrix[3][3])
+    }
+
+    @Test
+    fun `Flo-style architecture - Receiver hides RECORD tab and Initiator shows it`() {
+        val initiatorTabs = UmboniTab.visibleTabs(isAuthoritativeInitiator = true)
+        val receiverTabs = UmboniTab.visibleTabs(isAuthoritativeInitiator = false)
+
+        assertTrue(initiatorTabs.contains(UmboniTab.RECORD))
+        assertEquals(5, initiatorTabs.size)
+
+        assertFalse(receiverTabs.contains(UmboniTab.RECORD))
+        assertEquals(4, receiverTabs.size)
+    }
+
+    @Test
+    fun `Flo-style architecture - PairEntity resolves explicit and legacy initiator UIDs`() {
+        val explicitPair = PairEntity(
+            pairId = "p1",
+            partnerAUid = "uid_a",
+            partnerAName = "Alex",
+            partnerARole = "RECEIVER",
+            partnerBUid = "uid_b",
+            partnerBName = "Sam",
+            partnerBRole = "INITIATOR",
+            initiatorUid = "uid_b",
+            receiverUid = "uid_a",
+            status = "ACTIVE",
+            approvedByCsv = "uid_a,uid_b",
+            connectionMethod = "QR_CODE",
+            updatedAtMillis = 2L
+        )
+        assertEquals("uid_b", explicitPair.resolvedInitiatorUid())
+        assertEquals("uid_a", explicitPair.resolvedReceiverUid())
+
+        val legacyPair = explicitPair.copy(
+            initiatorUid = "",
+            receiverUid = "",
+            partnerARole = "INITIATOR",
+            partnerBRole = "RECEIVER"
+        )
+        assertEquals("uid_a", legacyPair.resolvedInitiatorUid())
+        assertEquals("uid_b", legacyPair.resolvedReceiverUid())
+
+        val doc = PairConnectionDoc(
+            partnerAUid = "uid_a",
+            partnerARole = "RECEIVER",
+            partnerBUid = "uid_b",
+            partnerBRole = "INITIATOR",
+            initiatorUid = "",
+            receiverUid = ""
+        )
+        assertEquals("uid_b", doc.resolvedInitiatorUid())
+        assertEquals("uid_a", doc.resolvedReceiverUid())
+    }
+
+    @Test
+    fun `Flo-style architecture - UmboniUiState enforces authoritative role from active pair`() {
+        val pair = PairEntity(
+            pairId = "p1",
+            partnerAUid = "uid_a",
+            partnerAName = "Alex",
+            partnerARole = "INITIATOR",
+            partnerBUid = "uid_b",
+            partnerBName = "Sam",
+            partnerBRole = "RECEIVER",
+            initiatorUid = "uid_a",
+            receiverUid = "uid_b",
+            status = "ACTIVE",
+            approvedByCsv = "uid_a,uid_b",
+            connectionMethod = "QR_CODE",
+            updatedAtMillis = 2L
+        )
+
+        val initiatorState = UmboniUiState(
+            userId = "uid_a",
+            activePair = pair
+        )
+        assertTrue(initiatorState.isAuthoritativeInitiator)
+        assertEquals(RolePreference.INITIATOR, initiatorState.authoritativeRole)
+
+        val receiverState = UmboniUiState(
+            userId = "uid_b",
+            activePair = pair
+        )
+        assertFalse(receiverState.isAuthoritativeInitiator)
+        assertEquals(RolePreference.RECEIVER, receiverState.authoritativeRole)
     }
 
     private fun readZipEntries(bytes: ByteArray): Map<String, String> {

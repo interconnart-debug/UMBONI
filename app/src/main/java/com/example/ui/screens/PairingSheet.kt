@@ -227,70 +227,93 @@ fun PairingScreen(
 
                 when (selectedTab) {
                     0 -> {
-                        item {
-                            Card(
-                                shape = MaterialTheme.shapes.large,
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(18.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        if (state.isAuthoritativeInitiator) {
+                            item {
+                                Card(
+                                    shape = MaterialTheme.shapes.large,
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text("QR Code & Invitation Code", style = MaterialTheme.typography.titleMedium)
-                                    Text(
-                                        "Short-lived, revocable code containing NO permanent password. Both partners must approve.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    val activeCode = state.activeInviteCode
-                                    if (activeCode != null) {
-                                        QrCodeCanvas(payload = "UMBONI|$activeCode", sizeDp = 196.dp)
+                                    Column(
+                                        modifier = Modifier.padding(18.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Text("Generate Pairing QR & Code (Initiator)", style = MaterialTheme.typography.titleMedium)
                                         Text(
-                                            text = activeCode,
-                                            style = MaterialTheme.typography.headlineMedium,
-                                            color = MaterialTheme.colorScheme.primary
+                                            "Short-lived, revocable code containing NO permanent password. Both partners must explicitly approve pairing.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            OutlinedButton(
-                                                onClick = {
-                                                    val intent = Intent(Intent.ACTION_SEND).apply {
-                                                        type = "text/plain"
-                                                        putExtra(
-                                                            Intent.EXTRA_TEXT,
-                                                            "Join me on UMBONI with this temporary pairing code: $activeCode"
-                                                        )
-                                                    }
-                                                    context.startActivity(Intent.createChooser(intent, "Share Pairing Code"))
-                                                },
-                                                modifier = Modifier.height(48.dp)
-                                            ) {
-                                                Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text("Share Code")
+                                        val activeCode = state.activeInviteCode
+                                        if (activeCode != null) {
+                                            QrCodeCanvas(payload = "UMBONI|$activeCode", sizeDp = 196.dp)
+                                            Text(
+                                                text = activeCode,
+                                                style = MaterialTheme.typography.headlineMedium,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        val intent = Intent(Intent.ACTION_SEND).apply {
+                                                            type = "text/plain"
+                                                            putExtra(
+                                                                Intent.EXTRA_TEXT,
+                                                                "Connect to my UMBONI Initiator as Read-Only Companion with this temporary code: $activeCode"
+                                                            )
+                                                        }
+                                                        context.startActivity(Intent.createChooser(intent, "Share Pairing Code"))
+                                                    },
+                                                    modifier = Modifier.height(48.dp)
+                                                ) {
+                                                    Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text("Share Code")
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { onCancelInvite(activeCode) },
+                                                    modifier = Modifier.height(48.dp)
+                                                ) {
+                                                    Icon(UmboniIcons.OutlinedCancel, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text("Cancel")
+                                                }
                                             }
-                                            OutlinedButton(
-                                                onClick = { onCancelInvite(activeCode) },
-                                                modifier = Modifier.height(48.dp)
+                                        } else {
+                                            Button(
+                                                onClick = { onGenerateInvite(ConnectionMethod.QR_CODE) },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(50.dp)
+                                                    .testTag("generate_invite_btn")
                                             ) {
-                                                Icon(UmboniIcons.OutlinedCancel, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Icon(UmboniIcons.OutlinedQrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
                                                 Spacer(modifier = Modifier.width(6.dp))
-                                                Text("Cancel")
+                                                Text("Generate QR & Code")
                                             }
                                         }
-                                    } else {
-                                        Button(
-                                            onClick = { onGenerateInvite(ConnectionMethod.QR_CODE) },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(50.dp)
-                                                .testTag("generate_invite_btn")
-                                        ) {
-                                            Icon(UmboniIcons.OutlinedQrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Generate QR & Code")
-                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            item {
+                                Surface(
+                                    shape = MaterialTheme.shapes.large,
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            "Companion Pairing (Read-Only Receiver)",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                        Text(
+                                            "Ask the primary Initiator device to generate an invitation code or QR, then enter it below to approve pairing.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.9f)
+                                        )
                                     }
                                 }
                             }

@@ -70,6 +70,12 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+
 private enum class CalendarViewMode(val label: String) {
     DAILY("Day"),
     WEEKLY("Week"),
@@ -78,12 +84,19 @@ private enum class CalendarViewMode(val label: String) {
 }
 
 @Composable
-fun CalendarScreen(state: UmboniUiState) {
+fun CalendarScreen(
+    state: UmboniUiState,
+    onEditAdvance: (AdvanceEntity, AdvanceStatus, String?, String?, String?) -> Unit = { _, _, _, _, _ -> },
+    onDeleteAdvance: (AdvanceEntity) -> Unit = {},
+    onDeleteDailyActivity: (DailyActivityEntity) -> Unit = {}
+) {
+    val isInitiator = state.isAuthoritativeInitiator
     var mode by remember { mutableStateOf(CalendarViewMode.MONTHLY) }
     var selectedDate by remember { mutableStateOf(LocalDate.now()) }
     var visibleMonth by remember { mutableStateOf(YearMonth.now()) }
     var visibleYear by remember { mutableStateOf(LocalDate.now().year) }
     var activeFilter by remember { mutableStateOf(CalendarFilter.ALL) }
+    var editTarget by remember { mutableStateOf<AdvanceEntity?>(null) }
 
     val filteredAdvances = remember(state.advances, activeFilter, state.userId) {
         state.advances.filter { adv ->
@@ -109,12 +122,16 @@ fun CalendarScreen(state: UmboniUiState) {
     ) {
         item {
             Text(
-                text = "Relationship Calendar",
+                text = if (isInitiator) "Relationship Calendar" else "Shared Calendar (Read-Only)",
                 style = MaterialTheme.typography.headlineLarge,
                 color = MaterialTheme.colorScheme.onBackground
             )
             Text(
-                text = "Runs indefinitely across months and years with shared two-way history.",
+                text = if (isInitiator) {
+                    "Runs indefinitely across months and years. Select a record to edit status or delete."
+                } else {
+                    "Synced one-way from the Initiator. Companion calendar is read-only."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -254,19 +271,93 @@ fun CalendarScreen(state: UmboniUiState) {
             item {
                 EmptyHintCard(
                     title = "No entries on this day",
-                    message = "Select another date or switch to Record to log an advance or daily status."
+                    message = if (isInitiator) {
+                        "Select another date or switch to Record to log an advance or daily status."
+                    } else {
+                        "No shared records were synced for this date."
+                    }
                 )
             }
         } else {
             items(dayAdvances, key = { "cal_adv_${it.recordId}" }) { adv ->
-                CalendarAdvanceDetailCard(adv, state.userId)
+                CalendarAdvanceDetailCard(
+                    advance = adv,
+                    myUid = state.userId,
+                    isInitiator = isInitiator,
+                    onEdit = { editTarget = adv },
+                    onDelete = { onDeleteAdvance(adv) }
+                )
             }
             items(dayActivities, key = { "cal_day_${it.recordId}" }) { act ->
-                CalendarDailyDetailCard(act)
+                CalendarDailyDetailCard(
+                    activity = act,
+                    isInitiator = isInitiator,
+                    onDelete = { onDeleteDailyActivity(act) }
+                )
             }
         }
 
         item { Spacer(modifier = Modifier.height(12.dp)) }
+    }
+
+    if (isInitiator) {
+        editTarget?.let { adv ->
+            var status by remember(adv.recordId) { mutableStateOf(AdvanceStatus.safeParse(adv.status)) }
+            var sharedNote by remember(adv.recordId) { mutableStateOf(adv.sharedNote.orEmpty()) }
+            var explanation by remember(adv.recordId) { mutableStateOf(adv.responseExplanation.orEmpty()) }
+            var dateIso by remember(adv.recordId) { mutableStateOf(adv.dateIso) }
+
+            AlertDialog(
+                onDismissRequest = { editTarget = null },
+                title = { Text("Edit Record") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            AdvanceStatus.entries.forEach { st ->
+                                FilterChip(
+                                    selected = status == st,
+                                    onClick = { status = st },
+                                    label = { Text(st.label) }
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = dateIso,
+                            onValueChange = { if (it.length <= 10) dateIso = it },
+                            label = { Text("Date (YYYY-MM-DD)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = sharedNote,
+                            onValueChange = { if (it.length <= 500) sharedNote = it },
+                            label = { Text("Shared note") },
+                            minLines = 2,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = explanation,
+                            onValueChange = { if (it.length <= 500) explanation = it },
+                            label = { Text("Status explanation") },
+                            minLines = 2,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        onEditAdvance(adv, status, explanation.ifBlank { null }, sharedNote, dateIso)
+                        editTarget = null
+                    }) { Text("Save") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { editTarget = null }) { Text("Cancel") }
+                }
+            )
+        }
     }
 }
 
@@ -523,7 +614,13 @@ private fun CalendarLegend() {
 }
 
 @Composable
-private fun CalendarAdvanceDetailCard(advance: AdvanceEntity, myUid: String) {
+private fun CalendarAdvanceDetailCard(
+    advance: AdvanceEntity,
+    myUid: String,
+    isInitiator: Boolean,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
     val st = AdvanceStatus.safeParse(advance.status)
     Surface(
         shape = MaterialTheme.shapes.medium,
@@ -539,7 +636,7 @@ private fun CalendarAdvanceDetailCard(advance: AdvanceEntity, myUid: String) {
             ) {
                 Text(
                     text = if (advance.initiatorUid == myUid) "You → ${advance.receiverName}"
-                    else "${advance.initiatorName} → You",
+                    else "${advance.initiatorName} → ${advance.receiverName}",
                     style = MaterialTheme.typography.titleSmall
                 )
                 StatusBadge(st.label, advanceStatusColor(st))
@@ -566,12 +663,22 @@ private fun CalendarAdvanceDetailCard(advance: AdvanceEntity, myUid: String) {
                     )
                 }
             }
+            if (isInitiator) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onEdit) { Text("Edit") }
+                    TextButton(onClick = onDelete) { Text("Delete", color = StatusDeclinedRed) }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun CalendarDailyDetailCard(activity: DailyActivityEntity) {
+private fun CalendarDailyDetailCard(
+    activity: DailyActivityEntity,
+    isInitiator: Boolean,
+    onDelete: () -> Unit
+) {
     val type = DailyActivityType.safeParse(activity.activityType)
     Surface(
         shape = MaterialTheme.shapes.medium,
@@ -589,7 +696,7 @@ private fun CalendarDailyDetailCard(activity: DailyActivityEntity) {
                 StatusBadge(type.label, dailyActivityColor(type))
             }
             Text(
-                text = if (activity.shareWithPartner) "Shared with partner" else "Private daily record",
+                text = if (activity.shareWithPartner) "Shared with companion" else "Private daily record",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -599,6 +706,11 @@ private fun CalendarDailyDetailCard(activity: DailyActivityEntity) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
                 )
+            }
+            if (isInitiator) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDelete) { Text("Delete", color = StatusDeclinedRed) }
+                }
             }
         }
     }

@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import java.security.MessageDigest
 
 @Database(
@@ -13,7 +15,7 @@ import java.security.MessageDigest
         OfflineSyncQueueEntity::class,
         PairEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class UmboniDatabase : RoomDatabase() {
@@ -21,6 +23,20 @@ abstract class UmboniDatabase : RoomDatabase() {
 
     companion object {
         private val instances = mutableMapOf<String, UmboniDatabase>()
+
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE pair_connections ADD COLUMN initiatorUid TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE pair_connections ADD COLUMN receiverUid TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE pair_connections ADD COLUMN lastRoleTransferId TEXT")
+                db.execSQL(
+                    "UPDATE pair_connections SET " +
+                        "initiatorUid = CASE WHEN partnerARole = 'INITIATOR' THEN partnerAUid ELSE partnerBUid END, " +
+                        "receiverUid = CASE WHEN partnerARole = 'INITIATOR' THEN partnerBUid ELSE partnerAUid END " +
+                        "WHERE initiatorUid = ''"
+                )
+            }
+        }
 
         fun getInstance(context: Context, userScopeId: String): UmboniDatabase {
             val safeKey = sha256Short(userScopeId)
@@ -31,6 +47,7 @@ abstract class UmboniDatabase : RoomDatabase() {
                         UmboniDatabase::class.java,
                         "umboni_$safeKey.db"
                     )
+                        .addMigrations(MIGRATION_1_2)
                         .fallbackToDestructiveMigration(true)
                         .build()
                 }

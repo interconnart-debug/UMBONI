@@ -1,44 +1,60 @@
-# UMBONI — Dual-APK Architecture, Deployment & Test Report
+# UMBONI 2.0 — Flo-Style Dual-APK Architecture, Security & Test Report
 
-## 1. Shared Codebase & Dual APK Packaging
-UMBONI uses one shared Kotlin/Jetpack Compose codebase with identical database schema, security rules, pairing engine, calendar, reporting, and two-way synchronization:
-- `UMBONI-INITIATOR.apk` (`applicationId = com.umboni.initiator`, label: `UMBONI Initiator`)
-- `UMBONI-RECEIVER.apk` (`applicationId = com.umboni.receiver`, label: `UMBONI Receiver`)
+## 1. Shared Codebase & Dual APK Packaging (v2.0 / versionCode 4)
+UMBONI uses one shared Kotlin/Jetpack Compose codebase with identical database schema, security rules, pairing engine, calendar, reporting, and one-way synchronization (`INITIATOR -> RECEIVER`):
 
-Because both packages use distinct Android `applicationId` values, they can be installed independently side-by-side on **one Android device** with isolated private storage, Room databases, Keystore aliases, and accounts—or installed separately on two devices in any combination (`Initiator + Receiver`, `Receiver + Initiator`, `Initiator + Initiator`, `Receiver + Receiver`).
+| Artifact | Application ID | Launcher Label | Role | Size | SHA-256 |
+| --- | --- | --- | --- | --- | --- |
+| `apk-distribution/UMBONI-INITIATOR.apk` | `com.umboni.initiator` | `UMBONI Initiator` | Primary authoritative writer | `8,163,029` bytes (`8.16 MB` / `7.78 MiB`) | `edb5cbc243f2a55241eb0afe695c667eacec7d32814a27bc59ee4d4a675aad14` |
+| `apk-distribution/UMBONI-RECEIVER.apk` | `com.umboni.receiver` | `UMBONI Receiver` | Strict read-only spouse companion | `8,163,025` bytes (`8.16 MB` / `7.78 MiB`) | `9604b5d878633dea484242aa3742f81ed2bc0ecc45a9d343f37cc280d30c5507` |
 
-> **Important**: Inside Google AI Studio's live preview environment, `:app` builds as a single package (`com.aistudio.umboni.kvrxqp`) without Gradle product flavors. Users can switch between `Initiator` and `Receiver` dashboard presentations directly in **Settings → Profile & Role Presentation** without losing any data or changing permissions. To generate both signed release APKs (`UMBONI-INITIATOR.apk` and `UMBONI-RECEIVER.apk`), push this repository to `umboni-android` on GitHub and tag a release (`v1.0.0`) so `.github/workflows/build-umboni-apks.yml` builds and publishes both APKs with `SHA256SUMS.txt`.
+Both packages are signed with APK Signature Scheme v2 (`debug.keystore` SHA-1: `c48c5012f03d9bae02c50d2fe4969ffbe95946f6`), verified with `aapt2`, `apksigner`, `unzip -tq`, and `sha256sum -c`. Both are well below the 15 MB target.
 
-## 2. Backend & Self-Hosted Deployment
-- **Provisioned Cloud Backend**: Firebase Firestore (Enterprise edition, named database `ai-studio-android-umboni-095bbdf6-bb31-4dde-b437-004683960ed2`) with Google Sign-In via Jetpack Credential Manager.
-- **Security Rules**: Enforced by `firestore.rules` (default deny, mutual consent pairing, equal two-way advances, terminal `WITHDRAWN` lock, strict owner-only `/users/{uid}/privateNotes`).
-- **Self-Hosted / Local Option**: Run the included Firebase Emulator Suite locally (`firebase emulators:start --only firestore`), or swap `UmboniRepository` to point to a self-hosted HTTPS/WSS endpoint.
+Because each APK has a distinct `applicationId`, they can be installed side-by-side on one Android device (isolated Room DB, Keystore, preferences, and accounts) or on two separate devices.
 
-## 3. Initial Pairing & GitHub Secrets Setup
-Before triggering a GitHub Release, add these repository secrets in GitHub:
-- `UMBONI_KEYSTORE_BASE64`: Base64-encoded release `.jks` keystore
-- `UMBONI_STORE_PASSWORD`: Keystore password
-- `UMBONI_KEY_PASSWORD`: Key alias password
+> **Preview Note:** Inside Google AI Studio's live preview environment, `:app` builds as `com.aistudio.umboni.kvrxqp`. The active role is strictly governed by `/pairs/{pairId}.initiatorUid` when paired (or `BuildConfig.DEFAULT_ROLE` when unpaired).
 
-For `com.umboni.initiator` and `com.umboni.receiver`, register both package names and your release keystore SHA-1 / SHA-256 fingerprints in your Firebase Console and update `app/google-services.json`.
+## 2. Flo-Style Authority & Security Model
+- **Authoritative Primary App (`INITIATOR`):** Full CRUD for advances (accepted, declined, pending, withdrawn), shared daily activity logs (no-advance, not-interested), calendar edits/deletes, weekly/monthly/annual reports, `.docx`/`.xlsx` exports, pairing invite creation, and privacy/security controls.
+- **Read-Only Companion App (`RECEIVER`):** Enforced across **three independent layers**:
+  1. **Firestore Security Rules (`firestore.rules`, deployed to `gen-lang-client-0027526360`):** `isActivePairInitiator(pairId)` restricts `create`, `update`, and `delete` on `/advances` and shared `/dailyActivities` to the active Initiator UID. Receiver gets read-only access to shared records (`shareWithPartner == true` for daily logs). Unilateral role swaps are rejected.
+  2. **Repository Layer (`UmboniRepository.kt`):** Guarded write methods reject Receiver calls and skip offline-queue writes on Receiver; deletes reconcile cleanly onto the Receiver's local Room cache.
+  3. **UI Layer (`MainActivity.kt`, `HomeScreen.kt`, `RecordScreen.kt`, `CalendarScreen.kt`, `PairingSheet.kt`):** `RECORD` tab is removed on Receiver, auto-redirected if demoted via Role Transfer, and all create/edit/delete controls are hidden.
+- **Private Notes Isolation:** Strictly owner-only under `/users/{uid}/privateNotes/{noteId}` and excluded from reports/exports.
+- **Gender-Neutral Design:** Both apps offer Neutral, Masculine-inspired, Feminine-inspired, and Custom themes, Light/Dark modes, custom accent colors, and font scaling. Optional gender selection never affects permissions.
+- **All 4 Free Pairing Methods Preserved:** Wi-Fi Direct, BLE, Local Wi-Fi/Hotspot, and QR/Invite code. Only the Initiator generates invites; both partners explicitly approve pairing; either partner can disconnect/revoke.
 
-## 4. Verification Status Matrix (Honest Reporting)
-| Scenario | Status | Verification Layer |
+## 3. Secure Mutual-Approval Role Transfer
+Role Transfer swaps `initiatorUid` / `receiverUid` (and `partnerARole` / `partnerBRole`) **only** when:
+1. Initiator or Receiver exports/confirms a local JSON backup (`Backup JSON` in **Settings → Role Transfer**).
+2. A `/roleTransferRequests/{requestId}` document is created with `backupConfirmed = true`, `status = "PENDING"`, and `approvedByUids = [requesterUid]`.
+3. The other partner explicitly approves, executing an **atomic Firestore batch** that transitions the request `PENDING -> COMPLETED` and updates `/pairs/{pairId}`.
+   - Firestore rules cross-validate with `get()` + `getAfter()` to prevent unilateral swaps or replays.
+   - All historical records keep their original `initiatorUid`, `receiverUid`, `pairId`, and `memberUids` attribution.
+
+## 4. Firebase Console & GitHub Release Setup
+- **GitHub Releases:** Push this repo to `https://github.com/interconnart-debug/UMBONI` (`main` branch). `.github/workflows/publish-apk.yml` verifies `apk-distribution/UMBONI-INITIATOR.apk` and `UMBONI-RECEIVER.apk`, uploads Actions artifacts, creates/updates releases `umboni-initiator-v2.0` and `umboni-receiver-v2.0`, downloads both back, and verifies ZIP headers and SHA-256 checksums.
+  - Expected direct download URLs after push & workflow completion:
+    - `https://github.com/interconnart-debug/UMBONI/releases/download/umboni-initiator-v2.0/UMBONI-INITIATOR.apk`
+    - `https://github.com/interconnart-debug/UMBONI/releases/download/umboni-receiver-v2.0/UMBONI-RECEIVER.apk`
+- **Google Sign-In Note:** For native Credential Manager one-tap sign-in on the standalone APKs, register `com.umboni.initiator` and `com.umboni.receiver` with SHA-1 `c48c5012f03d9bae02c50d2fe4969ffbe95946f6` (or your release upload keystore SHA-1) in Firebase Console (`gen-lang-client-0027526360`) and update `app/google-services.json`. Browser OAuth fallback works immediately.
+- **Release Signing Secrets (Optional):** To build release-signed APKs in GitHub Actions from source instead of publishing `apk-distribution/`, configure `UMBONI_KEYSTORE_BASE64`, `UMBONI_STORE_PASSWORD`, and `UMBONI_KEY_PASSWORD`.
+
+## 5. Honest Verification Status Matrix (v2.0)
+| Check / Scenario | Status | Evidence / Layer |
 | --- | --- | --- |
-| TEST 1: Partner A initiates → Partner B accepts | PASS | Firestore rules test + Robolectric JVM unit test |
-| TEST 2: Partner A initiates → Partner B declines | PASS | Firestore rules test + Robolectric JVM unit test |
-| TEST 3: Partner B initiates → Partner A accepts | PASS | Firestore rules test + Robolectric JVM unit test |
-| TEST 4: Partner B initiates → Partner A declines | PASS | Firestore rules test + Robolectric JVM unit test |
-| TEST 5: Partner A initiates → Pending response | PASS | Firestore rules test + Robolectric JVM unit test |
-| TEST 6: Partner B initiates → Pending response | PASS | Firestore rules test + Robolectric JVM unit test |
-| TEST 7: Both partners initiate separately & respond | PASS | Robolectric analytics + Firestore rules test |
-| TEST 8: Dual APKs installed side-by-side on 1 physical phone | NOT TESTED | Requires physical Android device & signed dual APKs from GitHub Actions |
-| TEST 9: Same APK variant on 2 physical phones | NOT TESTED | Requires two physical Android devices |
-| TEST 10: All 4 pairing methods on hardware (BLE/Wi-Fi Direct/Hotspot/QR) | NOT TESTED | QR encoder unit-tested; BLE/Wi-Fi Direct/Hotspot require physical Android radios |
-| TEST 11: Local offline sync without internet | NOT TESTED | Offline Room queue verified on JVM; P2P radio sync requires 2 physical devices |
-| TEST 12: Remote sync across two internet connections | NOT TESTED | Requires 2 signed-in physical devices |
-| TEST 13: Offline create → restore network → auto sync | PASS (JVM queue logic) / NOT TESTED (live radio) | Room queue & ConnectivityManager callback implemented |
-| TEST 14: No advance counted twice | PASS | Robolectric `ReportAnalytics` deduplication test |
-| TEST 15: Private notes never exposed to partner or reports | PASS | Firestore rules test + OOXML `.docx`/`.xlsx` exporter unit test |
-| TEST 16: Either partner can disconnect & revoke access | PASS | Firestore rules test |
-| TEST 17: Both roles can generate & export `.docx` and `.xlsx` reports | PASS | Robolectric OOXML ZIP structure unit test |
+| Unauthenticated access denied across all collections | **PASS** | `firestore.test.js` (Emulator, 7/7 passed) |
+| Profile isolation & personalization on both apps | **PASS** | `firestore.test.js` (Emulator) |
+| Private notes strictly owner-only & excluded from exports | **PASS** | `firestore.test.js` + `UmboniCoreTest` OOXML test |
+| Initiator full CRUD on `/advances` & shared `/dailyActivities` | **PASS** | `firestore.test.js` (Emulator) |
+| Receiver strictly read-only on `/advances` & `/dailyActivities` | **PASS** | `firestore.test.js` (Emulator) + `UmboniTab.visibleTabs` unit test |
+| Initiator-only invite creation; mutual approval; disconnect/revoke | **PASS** | `firestore.test.js` (Emulator) |
+| Unilateral role swap rejected; atomic mutual-approval Role Transfer preserves history | **PASS** | `firestore.test.js` (Emulator) |
+| Deduplication, OOXML `.docx`/`.xlsx` exports, QR encoder, legacy pair fallback | **PASS** | `./gradlew :app:testDebugUnitTest` (Robolectric JVM) |
+| Live Firestore rules deployment (`gen-lang-client-0027526360`) | **PASS** | `fax.DeployRules` succeeded |
+| Dual APK compilation, `< 15 MB` size, `aapt2`, `apksigner` v2, `unzip -tq`, `sha256sum` | **PASS** | Both APKs verified (`8.16 MB` each, v2.0 / code 4) |
+| GitHub push & live GitHub Releases publication | **NOT TESTED** | No `.git`/`gh` in container; user must push via AI Studio GitHub panel |
+| Dual APKs installed side-by-side / on 2 physical Android devices | **NOT TESTED** | No Android emulator or ADB available in container |
+| Hardware pairing (Wi-Fi Direct, BLE, Local Wi-Fi/Hotspot, camera QR scan) | **NOT TESTED** | Requires physical Android radios & cameras |
+| Live Google Sign-In one-tap & browser OAuth on physical phones | **NOT TESTED** | Requires physical device & Firebase Console SHA-1 for one-tap |
+| Live push notifications & two-device end-to-end sync latency | **NOT TESTED** | Requires two signed-in physical devices |

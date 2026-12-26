@@ -181,11 +181,17 @@ private fun UmboniAuthenticatedApp(
         }
     }
 
+    LaunchedEffect(state.isAuthoritativeInitiator) {
+        if (!state.isAuthoritativeInitiator && currentTab == UmboniTab.RECORD) {
+            currentTab = UmboniTab.HOME
+        }
+    }
+
     if (currentTab != UmboniTab.HOME && !showPairing) {
         BackHandler { currentTab = UmboniTab.HOME }
     }
 
-    val navItems = remember {
+    val allNavItems = remember {
         listOf(
             NavItemSpec(UmboniTab.HOME, Icons.Filled.Home, Icons.Outlined.Home),
             NavItemSpec(UmboniTab.CALENDAR, UmboniIcons.FilledCalendarMonth, UmboniIcons.OutlinedCalendarMonth),
@@ -193,6 +199,10 @@ private fun UmboniAuthenticatedApp(
             NavItemSpec(UmboniTab.REPORTS, UmboniIcons.FilledAssessment, UmboniIcons.OutlinedAssessment),
             NavItemSpec(UmboniTab.SETTINGS, Icons.Filled.Settings, Icons.Outlined.Settings)
         )
+    }
+    val navItems = remember(state.isAuthoritativeInitiator) {
+        val visible = UmboniTab.visibleTabs(state.isAuthoritativeInitiator).toSet()
+        allNavItems.filter { it.tab in visible }
     }
 
     UmboniTheme(
@@ -303,27 +313,55 @@ private fun UmboniAuthenticatedApp(
                                     UmboniTab.HOME -> HomeScreen(
                                         state = state,
                                         onNavigateToRecord = { mode ->
-                                            recordInitialMode = mode
-                                            currentTab = UmboniTab.RECORD
+                                            if (state.isAuthoritativeInitiator) {
+                                                recordInitialMode = mode
+                                                currentTab = UmboniTab.RECORD
+                                            }
                                         },
                                         onOpenPairing = { showPairing = true },
-                                        onRespondAdvance = viewModel::respondToAdvance,
+                                        onRespondAdvance = { adv, status, exp, note, date ->
+                                            viewModel.respondToAdvance(adv, status, exp, note, date)
+                                        },
+                                        onDeleteAdvance = viewModel::deleteAdvance,
+                                        onRespondRoleTransfer = viewModel::respondToRoleTransfer,
                                         onSyncNow = { viewModel.flushQueueNow(silent = false) }
                                     )
 
-                                    UmboniTab.CALENDAR -> CalendarScreen(state = state)
-
-                                    UmboniTab.RECORD -> RecordScreen(
+                                    UmboniTab.CALENDAR -> CalendarScreen(
                                         state = state,
-                                        initialMode = recordInitialMode,
-                                        onInitiateAdvance = { shared, priv, dateIso ->
-                                            viewModel.initiateAdvance(shared, priv, dateIso)
+                                        onEditAdvance = { adv, status, exp, note, date ->
+                                            viewModel.respondToAdvance(adv, status, exp, note, date)
                                         },
-                                        onLogDailyActivity = viewModel::logDailyActivity
+                                        onDeleteAdvance = viewModel::deleteAdvance,
+                                        onDeleteDailyActivity = viewModel::deleteDailyActivity
                                     )
+
+                                    UmboniTab.RECORD -> {
+                                        if (state.isAuthoritativeInitiator) {
+                                            RecordScreen(
+                                                state = state,
+                                                initialMode = recordInitialMode,
+                                                onInitiateAdvance = { shared, priv, dateIso, status ->
+                                                    viewModel.initiateAdvance(shared, priv, dateIso, status)
+                                                },
+                                                onLogDailyActivity = viewModel::logDailyActivity
+                                            )
+                                        } else {
+                                            HomeScreen(
+                                                state = state,
+                                                onNavigateToRecord = {},
+                                                onOpenPairing = { showPairing = true },
+                                                onRespondAdvance = { _, _, _, _, _ -> },
+                                                onDeleteAdvance = {},
+                                                onRespondRoleTransfer = viewModel::respondToRoleTransfer,
+                                                onSyncNow = { viewModel.flushQueueNow(silent = false) }
+                                            )
+                                        }
+                                    }
 
                                     UmboniTab.REPORTS -> ReportsScreen(
                                         advancesCount = state.advances.size + state.dailyActivities.size,
+                                        isReadOnlyCompanion = !state.isAuthoritativeInitiator,
                                         buildReport = viewModel::buildReport,
                                         onMessage = { msg ->
                                             scope.launch { snackbarHostState.showSnackbar(msg) }
@@ -335,7 +373,6 @@ private fun UmboniAuthenticatedApp(
                                         onOpenPairing = { showPairing = true },
                                         onUpdateDisplayName = viewModel::updateDisplayName,
                                         onUpdateGender = viewModel::updateGender,
-                                        onUpdateRole = viewModel::updateRolePreference,
                                         onUpdateAvatar = viewModel::updateAvatar,
                                         onUpdateThemePreset = viewModel::updateThemePreset,
                                         onUpdatePalette = viewModel::updateColorPalette,
@@ -348,6 +385,12 @@ private fun UmboniAuthenticatedApp(
                                         onToggleBiometric = viewModel::toggleBiometric,
                                         onLockNow = viewModel::lockNow,
                                         onSyncNow = { viewModel.flushQueueNow(silent = false) },
+                                        onBuildBackupJson = viewModel::buildBackupSnapshotJson,
+                                        onRequestRoleTransfer = viewModel::requestRoleTransfer,
+                                        onRespondRoleTransfer = viewModel::respondToRoleTransfer,
+                                        onMessage = { msg ->
+                                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                                        },
                                         onSignOut = {
                                             signOutUser(
                                                 credentialManager = credentialManager,

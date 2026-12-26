@@ -44,6 +44,23 @@ service cloud.firestore {
       return m in ['QR_CODE', 'WIFI_DIRECT', 'BLE', 'LOCAL_HOTSPOT', 'REMOTE_CLOUD'];
     }
 
+    // Authoritative Flo-style role check against /pairs/{pairId}
+    function isActivePairInitiator(pairId) {
+      let pairPath = /databases/$(database)/documents/pairs/$(pairId);
+      return isValidId(pairId) &&
+             exists(pairPath) &&
+             get(pairPath).data.status == 'ACTIVE' &&
+             get(pairPath).data.initiatorUid == request.auth.uid &&
+             request.auth.uid in get(pairPath).data.memberUids;
+    }
+
+    function isPairMember(pairId) {
+      let pairPath = /databases/$(database)/documents/pairs/$(pairId);
+      return isValidId(pairId) &&
+             exists(pairPath) &&
+             request.auth.uid in get(pairPath).data.memberUids;
+    }
+
     // ---- Validation Blueprints ----
     function isValidUserProfile(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
@@ -79,7 +96,7 @@ service cloud.firestore {
     function isValidPairInvite(data) {
       return data.creatorUid is string && data.creatorUid.size() >= 1 && data.creatorUid.size() <= 128 &&
              data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 60 &&
-             isValidRole(data.creatorRole) &&
+             data.creatorRole == 'INITIATOR' &&
              data.connectionMethod in ['QR_CODE', 'WIFI_DIRECT', 'BLE', 'LOCAL_HOTSPOT'] &&
              data.status in ['OPEN', 'ACCEPTED', 'DECLINED', 'CANCELLED'] &&
              (!('responderUid' in data) || (data.responderUid is string && data.responderUid.size() >= 1 && data.responderUid.size() <= 128)) &&
@@ -101,10 +118,37 @@ service cloud.firestore {
              data.partnerBName is string && data.partnerBName.size() >= 1 && data.partnerBName.size() <= 60 &&
              isValidRole(data.partnerARole) &&
              isValidRole(data.partnerBRole) &&
+             data.partnerARole != data.partnerBRole &&
+             data.initiatorUid is string && data.initiatorUid in data.memberUids &&
+             data.receiverUid is string && data.receiverUid in data.memberUids &&
+             data.initiatorUid != data.receiverUid &&
+             (
+               (data.partnerARole == 'INITIATOR' && data.initiatorUid == data.partnerAUid && data.receiverUid == data.partnerBUid) ||
+               (data.partnerBRole == 'INITIATOR' && data.initiatorUid == data.partnerBUid && data.receiverUid == data.partnerAUid)
+             ) &&
+             (!('lastRoleTransferId' in data) || isValidId(data.lastRoleTransferId)) &&
              data.status in ['PENDING_APPROVAL', 'ACTIVE', 'DISCONNECTED', 'REVOKED'] &&
              data.approvedByUids is list && data.approvedByUids.size() >= 1 && data.approvedByUids.size() <= 2 &&
              data.approvedByUids[0] is string &&
              isValidConnectionMethod(data.connectionMethod) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidRoleTransferRequest(data) {
+      return isValidId(data.pairId) &&
+             data.memberUids is list && data.memberUids.size() == 2 &&
+             data.memberUids[0] is string && data.memberUids[1] is string &&
+             data.memberUids[0] != data.memberUids[1] &&
+             data.fromInitiatorUid is string && data.fromInitiatorUid in data.memberUids &&
+             data.toInitiatorUid is string && data.toInitiatorUid in data.memberUids &&
+             data.fromInitiatorUid != data.toInitiatorUid &&
+             data.requestedByUid is string && data.requestedByUid in data.memberUids &&
+             data.status in ['PENDING', 'DECLINED', 'CANCELLED', 'COMPLETED'] &&
+             data.approvedByUids is list && data.approvedByUids.size() >= 1 && data.approvedByUids.size() <= 2 &&
+             data.approvedByUids[0] is string &&
+             data.backupConfirmed is bool &&
+             (!('reason' in data) || (data.reason is string && data.reason.size() <= 300)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -141,6 +185,26 @@ service cloud.firestore {
              data.shareWithPartner is bool &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
+    }
+
+    function isAuthorizedRoleSwap(pairId) {
+      let reqId = incoming().lastRoleTransferId;
+      let reqPath = /databases/$(database)/documents/roleTransferRequests/$(reqId);
+      return ('lastRoleTransferId' in incoming()) &&
+             isValidId(reqId) &&
+             exists(reqPath) &&
+             get(reqPath).data.status == 'PENDING' &&
+             getAfter(reqPath).data.status == 'COMPLETED' &&
+             getAfter(reqPath).data.pairId == pairId &&
+             getAfter(reqPath).data.fromInitiatorUid == existing().initiatorUid &&
+             getAfter(reqPath).data.toInitiatorUid == existing().receiverUid &&
+             getAfter(reqPath).data.approvedByUids.size() == 2 &&
+             (existing().partnerAUid in getAfter(reqPath).data.approvedByUids) &&
+             (existing().partnerBUid in getAfter(reqPath).data.approvedByUids) &&
+             incoming().initiatorUid == existing().receiverUid &&
+             incoming().receiverUid == existing().initiatorUid &&
+             incoming().partnerARole == existing().partnerBRole &&
+             incoming().partnerBRole == existing().partnerARole;
     }
 
     // ---- /users/{userId} ----
@@ -189,7 +253,7 @@ service cloud.firestore {
       }
     }
 
-    // ---- /pairInvites/{inviteCode} ----
+    // ---- /pairInvites/{inviteCode} (Initiator generates, Receiver approves/declines) ----
     match /pairInvites/{inviteCode} {
       allow get: if isSignedIn() && isValidId(inviteCode);
       allow list: if isSignedIn() && (resource.data.creatorUid == request.auth.uid || resource.data.responderUid == request.auth.uid);
@@ -197,6 +261,7 @@ service cloud.firestore {
       allow create: if isSignedIn() &&
                        isValidId(inviteCode) &&
                        incoming().creatorUid == request.auth.uid &&
+                       incoming().creatorRole == 'INITIATOR' &&
                        incoming().status == 'OPEN' &&
                        incoming().keys().hasAll(['creatorUid', 'creatorName', 'creatorRole', 'connectionMethod', 'status', 'expiresAtMillis', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['creatorUid', 'creatorName', 'creatorRole', 'connectionMethod', 'status', 'expiresAtMillis', 'createdAt', 'updatedAt']) &&
@@ -206,14 +271,15 @@ service cloud.firestore {
                        isValidId(inviteCode) &&
                        isValidPairInvite(incoming()) &&
                        incoming().creatorUid == existing().creatorUid &&
+                       incoming().creatorRole == existing().creatorRole &&
                        incoming().createdAt == existing().createdAt &&
                        (
-                         // Creator cancels or finalizes
+                         // Creator (Initiator) cancels or finalizes
                          (request.auth.uid == existing().creatorUid &&
                           existing().status == 'OPEN' &&
                           incoming().status in ['CANCELLED', 'ACCEPTED', 'DECLINED'] &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'pairId', 'updatedAt'])) ||
-                         // Partner responds to an open invitation
+                         // Companion (Receiver) accepts or declines an open invitation
                          (request.auth.uid != existing().creatorUid &&
                           existing().status == 'OPEN' &&
                           incoming().responderUid == request.auth.uid &&
@@ -224,7 +290,7 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(inviteCode) && existing().creatorUid == request.auth.uid;
     }
 
-    // ---- /pairs/{pairId} ----
+    // ---- /pairs/{pairId} (Flo-style Primary Initiator + Read-Only Receiver) ----
     match /pairs/{pairId} {
       allow get: if isSignedIn() && isValidId(pairId) && (request.auth.uid in resource.data.memberUids);
       allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids);
@@ -233,8 +299,9 @@ service cloud.firestore {
                        isValidId(pairId) &&
                        (request.auth.uid in incoming().memberUids) &&
                        (request.auth.uid in incoming().approvedByUids) &&
-                       incoming().keys().hasAll(['memberUids', 'partnerAUid', 'partnerAName', 'partnerARole', 'partnerBUid', 'partnerBName', 'partnerBRole', 'status', 'approvedByUids', 'connectionMethod', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['memberUids', 'partnerAUid', 'partnerAName', 'partnerARole', 'partnerBUid', 'partnerBName', 'partnerBRole', 'status', 'approvedByUids', 'connectionMethod', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasAll(['memberUids', 'partnerAUid', 'partnerAName', 'partnerARole', 'partnerBUid', 'partnerBName', 'partnerBRole', 'initiatorUid', 'receiverUid', 'status', 'approvedByUids', 'connectionMethod', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['memberUids', 'partnerAUid', 'partnerAName', 'partnerARole', 'partnerBUid', 'partnerBName', 'partnerBRole', 'initiatorUid', 'receiverUid', 'lastRoleTransferId', 'status', 'approvedByUids', 'connectionMethod', 'createdAt', 'updatedAt']) &&
+                       (incoming().status != 'ACTIVE' || incoming().approvedByUids.size() == 2) &&
                        isValidPairConnection(incoming());
 
       allow update: if isSignedIn() &&
@@ -246,63 +313,125 @@ service cloud.firestore {
                        incoming().partnerBUid == existing().partnerBUid &&
                        incoming().createdAt == existing().createdAt &&
                        (
-                         // Mutual approval step
+                         // Mutual approval activation step
                          (existing().status == 'PENDING_APPROVAL' &&
                           incoming().status in ['ACTIVE', 'DISCONNECTED', 'REVOKED'] &&
+                          (incoming().status != 'ACTIVE' || incoming().approvedByUids.size() == 2) &&
+                          incoming().initiatorUid == existing().initiatorUid &&
+                          incoming().receiverUid == existing().receiverUid &&
+                          incoming().partnerARole == existing().partnerARole &&
+                          incoming().partnerBRole == existing().partnerBRole &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedByUids', 'updatedAt'])) ||
-                         // Either partner disconnects or revokes access at any time
+                         // Either partner can disconnect or revoke access at any time
                          (existing().status in ['PENDING_APPROVAL', 'ACTIVE'] &&
                           incoming().status in ['DISCONNECTED', 'REVOKED'] &&
+                          incoming().initiatorUid == existing().initiatorUid &&
+                          incoming().receiverUid == existing().receiverUid &&
+                          incoming().partnerARole == existing().partnerARole &&
+                          incoming().partnerBRole == existing().partnerBRole &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
-                         // Either partner updates display metadata / role preference without altering identity
-                         (incoming().diff(existing()).affectedKeys().hasOnly(['partnerAName', 'partnerARole', 'partnerBName', 'partnerBRole', 'updatedAt']))
+                         // Display names only (NO unilateral role escalation allowed!)
+                         (incoming().initiatorUid == existing().initiatorUid &&
+                          incoming().receiverUid == existing().receiverUid &&
+                          incoming().partnerARole == existing().partnerARole &&
+                          incoming().partnerBRole == existing().partnerBRole &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['partnerAName', 'partnerBName', 'updatedAt'])) ||
+                         // Mutually approved administrative role transfer (requires atomic RoleTransferRequest completion)
+                         (existing().status == 'ACTIVE' &&
+                          incoming().status == 'ACTIVE' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['initiatorUid', 'receiverUid', 'partnerARole', 'partnerBRole', 'lastRoleTransferId', 'updatedAt']) &&
+                          isAuthorizedRoleSwap(pairId))
                        );
 
       allow delete: if false;
     }
 
-    // ---- /advances/{advanceId} (Single authoritative record; no private notes) ----
+    // ---- /roleTransferRequests/{requestId} (Mutual-approval Role Transfer) ----
+    match /roleTransferRequests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) && (request.auth.uid in resource.data.memberUids);
+      allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids);
+
+      allow create: if isSignedIn() &&
+                       isValidId(requestId) &&
+                       incoming().keys().hasAll(['pairId', 'memberUids', 'fromInitiatorUid', 'toInitiatorUid', 'requestedByUid', 'status', 'approvedByUids', 'backupConfirmed', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['pairId', 'memberUids', 'fromInitiatorUid', 'toInitiatorUid', 'requestedByUid', 'status', 'approvedByUids', 'backupConfirmed', 'reason', 'createdAt', 'updatedAt']) &&
+                       isValidRoleTransferRequest(incoming()) &&
+                       incoming().requestedByUid == request.auth.uid &&
+                       incoming().status == 'PENDING' &&
+                       incoming().backupConfirmed == true &&
+                       incoming().approvedByUids.size() == 1 &&
+                       incoming().approvedByUids[0] == request.auth.uid &&
+                       isPairMember(incoming().pairId) &&
+                       get(/databases/$(database)/documents/pairs/$(incoming().pairId)).data.status == 'ACTIVE' &&
+                       incoming().fromInitiatorUid == get(/databases/$(database)/documents/pairs/$(incoming().pairId)).data.initiatorUid &&
+                       incoming().toInitiatorUid == get(/databases/$(database)/documents/pairs/$(incoming().pairId)).data.receiverUid;
+
+      allow update: if isSignedIn() &&
+                       isValidId(requestId) &&
+                       isValidRoleTransferRequest(incoming()) &&
+                       (request.auth.uid in existing().memberUids) &&
+                       existing().status == 'PENDING' &&
+                       incoming().pairId == existing().pairId &&
+                       incoming().memberUids == existing().memberUids &&
+                       incoming().fromInitiatorUid == existing().fromInitiatorUid &&
+                       incoming().toInitiatorUid == existing().toInitiatorUid &&
+                       incoming().requestedByUid == existing().requestedByUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Requester cancels pending transfer
+                         (request.auth.uid == existing().requestedByUid &&
+                          incoming().status == 'CANCELLED' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                         // Other partner declines pending transfer
+                         (request.auth.uid != existing().requestedByUid &&
+                          incoming().status == 'DECLINED' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                         // Other partner explicitly approves & swaps roles atomically with pairs/{pairId}
+                         (request.auth.uid != existing().requestedByUid &&
+                          incoming().status == 'COMPLETED' &&
+                          incoming().approvedByUids.size() == 2 &&
+                          (existing().requestedByUid in incoming().approvedByUids) &&
+                          (request.auth.uid in incoming().approvedByUids) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedByUids', 'updatedAt']) &&
+                          getAfter(/databases/$(database)/documents/pairs/$(existing().pairId)).data.initiatorUid == existing().toInitiatorUid &&
+                          getAfter(/databases/$(database)/documents/pairs/$(existing().pairId)).data.receiverUid == existing().fromInitiatorUid &&
+                          getAfter(/databases/$(database)/documents/pairs/$(existing().pairId)).data.lastRoleTransferId == requestId)
+                       );
+
+      allow delete: if false;
+    }
+
+    // ---- /advances/{advanceId} (AUTHORITATIVE INITIATOR WRITE; RECEIVER STRICTLY READ-ONLY) ----
     match /advances/{advanceId} {
       allow get: if isSignedIn() && isValidId(advanceId) && (request.auth.uid in resource.data.memberUids);
       allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids);
 
       allow create: if isSignedIn() &&
                        isValidId(advanceId) &&
-                       incoming().initiatorUid == request.auth.uid &&
-                       incoming().status in ['ADVANCED', 'PENDING'] &&
                        incoming().keys().hasAll(['pairId', 'memberUids', 'initiatorUid', 'initiatorName', 'receiverUid', 'receiverName', 'status', 'dateIso', 'eventTimeMillis', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['pairId', 'memberUids', 'initiatorUid', 'initiatorName', 'receiverUid', 'receiverName', 'status', 'sharedNote', 'responseExplanation', 'dateIso', 'eventTimeMillis', 'responseTimeMillis', 'createdAt', 'updatedAt']) &&
-                       isValidSharedAdvance(incoming());
+                       isValidSharedAdvance(incoming()) &&
+                       incoming().initiatorUid == request.auth.uid &&
+                       isActivePairInitiator(incoming().pairId) &&
+                       (incoming().receiverUid in get(/databases/$(database)/documents/pairs/$(incoming().pairId)).data.memberUids);
 
       allow update: if isSignedIn() &&
                        isValidId(advanceId) &&
                        isValidSharedAdvance(incoming()) &&
-                       (request.auth.uid in existing().memberUids) &&
+                       isActivePairInitiator(existing().pairId) &&
                        incoming().pairId == existing().pairId &&
                        incoming().memberUids == existing().memberUids &&
                        incoming().initiatorUid == existing().initiatorUid &&
                        incoming().receiverUid == existing().receiverUid &&
                        incoming().createdAt == existing().createdAt &&
-                       existing().status != 'WITHDRAWN' &&
-                       (
-                         // Receiver responds (Accept, Decline, or leave Pending with optional explanation)
-                         (request.auth.uid == existing().receiverUid &&
-                          incoming().status in ['ACCEPTED', 'DECLINED', 'PENDING', 'WITHDRAWN'] &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'responseExplanation', 'responseTimeMillis', 'updatedAt'])) ||
-                         // Initiator withdraws advance at any time (even accepted -> consent can always be withdrawn)
-                         (request.auth.uid == existing().initiatorUid &&
-                          incoming().status == 'WITHDRAWN' &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'responseExplanation', 'responseTimeMillis', 'updatedAt'])) ||
-                         // Initiator updates optional shared note or date before terminal withdrawal
-                         (request.auth.uid == existing().initiatorUid &&
-                          incoming().status == existing().status &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['sharedNote', 'dateIso', 'updatedAt']))
-                       );
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'sharedNote', 'responseExplanation', 'dateIso', 'responseTimeMillis', 'updatedAt']);
 
-      allow delete: if false;
+      allow delete: if isSignedIn() &&
+                       isValidId(advanceId) &&
+                       isActivePairInitiator(existing().pairId);
     }
 
-    // ---- /dailyActivities/{activityId} ----
+    // ---- /dailyActivities/{activityId} (AUTHORITATIVE INITIATOR WRITE; RECEIVER STRICTLY READ-ONLY) ----
     match /dailyActivities/{activityId} {
       allow get: if isSignedIn() && isValidId(activityId) &&
                     (resource.data.ownerUid == request.auth.uid || (resource.data.shareWithPartner == true && request.auth.uid in resource.data.memberUids));
@@ -310,22 +439,39 @@ service cloud.firestore {
 
       allow create: if isSignedIn() &&
                        isValidId(activityId) &&
-                       incoming().ownerUid == request.auth.uid &&
                        incoming().keys().hasAll(['ownerUid', 'ownerName', 'memberUids', 'dateIso', 'activityType', 'shareWithPartner', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['ownerUid', 'ownerName', 'pairId', 'memberUids', 'dateIso', 'activityType', 'shareWithPartner', 'createdAt', 'updatedAt']) &&
-                       (incoming().shareWithPartner == true || incoming().memberUids.size() == 1) &&
-                       isValidDailyActivity(incoming());
+                       isValidDailyActivity(incoming()) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       (
+                         // Paired / shared record: strictly Initiator only
+                         ('pairId' in incoming() &&
+                          isActivePairInitiator(incoming().pairId) &&
+                          (incoming().shareWithPartner == true || incoming().memberUids.size() == 1)) ||
+                         // Unpaired local personal record: owner only, never shared
+                         (!('pairId' in incoming()) &&
+                          incoming().shareWithPartner == false &&
+                          incoming().memberUids.size() == 1)
+                       );
 
       allow update: if isSignedIn() &&
                        isValidId(activityId) &&
                        isValidDailyActivity(incoming()) &&
-                       existing().ownerUid == request.auth.uid &&
                        incoming().ownerUid == existing().ownerUid &&
                        incoming().createdAt == existing().createdAt &&
                        (incoming().shareWithPartner == true || incoming().memberUids.size() == 1) &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['activityType', 'shareWithPartner', 'memberUids', 'pairId', 'dateIso', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['activityType', 'shareWithPartner', 'memberUids', 'pairId', 'dateIso', 'updatedAt']) &&
+                       (
+                         ('pairId' in existing() && isActivePairInitiator(existing().pairId)) ||
+                         (!('pairId' in existing()) && existing().ownerUid == request.auth.uid && !('pairId' in incoming()) && incoming().shareWithPartner == false)
+                       );
 
-      allow delete: if isSignedIn() && isValidId(activityId) && existing().ownerUid == request.auth.uid;
+      allow delete: if isSignedIn() &&
+                       isValidId(activityId) &&
+                       (
+                         ('pairId' in existing() && isActivePairInitiator(existing().pairId)) ||
+                         (!('pairId' in existing()) && existing().ownerUid == request.auth.uid)
+                       );
     }
   }
 }

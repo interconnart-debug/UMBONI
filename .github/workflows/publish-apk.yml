@@ -1,4 +1,4 @@
-name: Build, Verify & Publish Umboni 1.2 Dual APKs
+name: Build, Verify & Publish Umboni 2.0 Dual APKs
 
 on:
   push:
@@ -21,18 +21,18 @@ jobs:
   build-verify-publish:
     runs-on: ubuntu-latest
     env:
-      INIT_TAG: umboni-initiator-v1.2
-      INIT_TITLE: Umboni Initiator 1.2
+      INIT_TAG: umboni-initiator-v2.0
+      INIT_TITLE: Umboni Initiator 2.0
       INIT_APP_ID: com.umboni.initiator
       INIT_LABEL: UMBONI Initiator
       INIT_ASSET: UMBONI-INITIATOR.apk
-      RECV_TAG: umboni-receiver-v1.2
-      RECV_TITLE: Umboni Receiver 1.2
+      RECV_TAG: umboni-receiver-v2.0
+      RECV_TITLE: Umboni Receiver 2.0
       RECV_APP_ID: com.umboni.receiver
       RECV_LABEL: UMBONI Receiver
       RECV_ASSET: UMBONI-RECEIVER.apk
-      EXPECTED_VERSION_NAME: "1.2"
-      EXPECTED_VERSION_CODE: "3"
+      EXPECTED_VERSION_NAME: "2.0"
+      EXPECTED_VERSION_CODE: "4"
       MAX_APK_BYTES: "15000000"
 
     steps:
@@ -194,7 +194,7 @@ jobs:
       - name: 6a. Upload UMBONI-INITIATOR.apk as GitHub Actions artifact
         uses: actions/upload-artifact@v4
         with:
-          name: UMBONI-INITIATOR-1.2
+          name: UMBONI-INITIATOR-2.0
           if-no-files-found: error
           path: |
             dist-apks/UMBONI-INITIATOR.apk
@@ -203,13 +203,13 @@ jobs:
       - name: 6b. Upload UMBONI-RECEIVER.apk as GitHub Actions artifact
         uses: actions/upload-artifact@v4
         with:
-          name: UMBONI-RECEIVER-1.2
+          name: UMBONI-RECEIVER-2.0
           if-no-files-found: error
           path: |
             dist-apks/UMBONI-RECEIVER.apk
             dist-apks/UMBONI-RECEIVER.apk.sha256
 
-      - name: 7a. Create or update Umboni Initiator 1.2 release
+      - name: 7a. Create or update Umboni Initiator 2.0 release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -218,7 +218,7 @@ jobs:
           SIZE_BYTES="${{ steps.verify.outputs.init_size_bytes }}"
           SIZE_HUMAN="${{ steps.verify.outputs.init_size_human }}"
           CERT_SHA1="${{ steps.verify.outputs.init_cert_sha1 }}"
-          NOTES=$(printf '# %s\n\nIndependent Android APK for **UMBONI Initiator** (`versionName 1.2`, `versionCode 3`).\n\n- **Package ID:** `%s`\n- **Launcher Label:** `%s`\n- **Default Dashboard Role:** `INITIATOR` (equal rights; gender-neutral)\n- **Asset:** `%s`\n- **Size:** %s (%s bytes — under 15 MB)\n- **SHA-256:** `%s`\n- **Signer SHA-1:** `%s`\n- **Direct Download:** https://github.com/%s/releases/download/%s/%s\n\n## Changes in 1.2\n- Enabled R8 code and resource shrinking (APK reduced to **8.06 MB / 7.69 MiB**, well under 15 MB)\n- Fixed Google Sign-In with separate `GetGoogleIdOption` fallback, clearer error handling, variant-specific title, and Firebase Google OAuth browser fallback\n- Preserved all shared two-way UMBONI features\n' "$INIT_TITLE" "$INIT_APP_ID" "$INIT_LABEL" "$INIT_ASSET" "$SIZE_HUMAN" "$SIZE_BYTES" "$SHA" "$CERT_SHA1" "$GITHUB_REPOSITORY" "$INIT_TAG" "$INIT_ASSET")
+          NOTES=$(printf '# %s\n\nIndependent Android APK for **UMBONI Initiator** (`versionName 2.0`, `versionCode 4`) — Flo-style **Primary Authoritative Application**.\n\n- **Package ID:** `%s`\n- **Launcher Label:** `%s`\n- **Authority Role:** `INITIATOR` (Primary writer; gender-neutral)\n- **Asset:** `%s`\n- **Size:** %s (%s bytes — under 15 MB)\n- **SHA-256:** `%s`\n- **Signer SHA-1:** `%s`\n- **Direct Download:** https://github.com/%s/releases/download/%s/%s\n\n## Changes in 2.0 (Flo-Style Architecture)\n- **Authoritative Primary App:** Full CRUD for advances, statuses, shared daily activity, calendar, edit/delete, `.docx`/`.xlsx` exports, pairing invites, and privacy controls.\n- **One-Way Sync (`INITIATOR -> RECEIVER`):** Authorized records automatically sync to the paired companion device; private notes stay strictly owner-only.\n- **Secure Mutual-Approval Role Transfer:** Swap Initiator/Receiver authority safely with backup confirmation and preserved history.\n- **Gender-Neutral Themes:** Neutral, Masculine-inspired, Feminine-inspired, and Custom themes with Light/Dark and font scaling.\n\n## Quick Install & Pairing\n1. Install `UMBONI-INITIATOR.apk` on the primary device and `UMBONI-RECEIVER.apk` on the spouse companion device.\n2. Sign in with Google on both devices (browser OAuth fallback works even if one-tap SHA-1 is not yet added in Firebase Console).\n3. In Initiator, open **Pairing** and create an invitation (QR/code, Wi-Fi Direct, BLE, or Hotspot).\n4. In Receiver, enter the code/scan QR and both partners explicitly approve pairing.\n' "$INIT_TITLE" "$INIT_APP_ID" "$INIT_LABEL" "$INIT_ASSET" "$SIZE_HUMAN" "$SIZE_BYTES" "$SHA" "$CERT_SHA1" "$GITHUB_REPOSITORY" "$INIT_TAG" "$INIT_ASSET")
 
           if gh release view "$INIT_TAG" >/dev/null 2>&1; then
             echo "Updating existing release ${INIT_TAG}"
@@ -233,7 +233,7 @@ jobs:
               --latest=false
           fi
 
-      - name: 7b. Create or update Umboni Receiver 1.2 release
+      - name: 7b. Create or update Umboni Receiver 2.0 release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -242,7 +242,7 @@ jobs:
           SIZE_BYTES="${{ steps.verify.outputs.recv_size_bytes }}"
           SIZE_HUMAN="${{ steps.verify.outputs.recv_size_human }}"
           CERT_SHA1="${{ steps.verify.outputs.recv_cert_sha1 }}"
-          NOTES=$(printf '# %s\n\nIndependent Android APK for **UMBONI Receiver** (`versionName 1.2`, `versionCode 3`).\n\n- **Package ID:** `%s`\n- **Launcher Label:** `%s`\n- **Default Dashboard Role:** `RECEIVER` (equal rights; gender-neutral)\n- **Asset:** `%s`\n- **Size:** %s (%s bytes — under 15 MB)\n- **SHA-256:** `%s`\n- **Signer SHA-1:** `%s`\n- **Direct Download:** https://github.com/%s/releases/download/%s/%s\n\n## Changes in 1.2\n- Enabled R8 code and resource shrinking (APK reduced to **8.06 MB / 7.69 MiB**, well under 15 MB)\n- Fixed Google Sign-In with separate `GetGoogleIdOption` fallback, clearer error handling, variant-specific title, and Firebase Google OAuth browser fallback\n- Preserved all shared two-way UMBONI features\n' "$RECV_TITLE" "$RECV_APP_ID" "$RECV_LABEL" "$RECV_ASSET" "$SIZE_HUMAN" "$SIZE_BYTES" "$SHA" "$CERT_SHA1" "$GITHUB_REPOSITORY" "$RECV_TAG" "$RECV_ASSET")
+          NOTES=$(printf '# %s\n\nIndependent Android APK for **UMBONI Receiver** (`versionName 2.0`, `versionCode 4`) — Flo-style **Read-Only Spouse Companion Application**.\n\n- **Package ID:** `%s`\n- **Launcher Label:** `%s`\n- **Authority Role:** `RECEIVER` (Strict read-only companion; gender-neutral)\n- **Asset:** `%s`\n- **Size:** %s (%s bytes — under 15 MB)\n- **SHA-256:** `%s`\n- **Signer SHA-1:** `%s`\n- **Direct Download:** https://github.com/%s/releases/download/%s/%s\n\n## Changes in 2.0 (Flo-Style Architecture)\n- **Strict Read-Only Companion:** Enforced at the Firestore security-rules level, repository layer, and UI (`Record` tab removed; zero create/edit/delete affordances).\n- **Live One-Way Sync (`INITIATOR -> RECEIVER`):** View synced advances, statuses, shared daily logs, shared calendar, weekly/monthly/annual reports, stats, sync status, and export authorized `.docx`/`.xlsx` reports.\n- **Independent Personalization:** Manage your own theme, accent color, light/dark mode, font scale, notifications, PIN/biometric lock, and pairing/disconnect controls.\n- **Optional Mutual-Approval Role Transfer:** Supports safe authority swap if both partners approve after backup confirmation.\n\n## Quick Install & Pairing\n1. Install `UMBONI-RECEIVER.apk` on the companion device and `UMBONI-INITIATOR.apk` on the primary device.\n2. Sign in with Google on both devices.\n3. Enter the invitation code or scan the QR from Initiator, then approve pairing on both devices.\n' "$RECV_TITLE" "$RECV_APP_ID" "$RECV_LABEL" "$RECV_ASSET" "$SIZE_HUMAN" "$SIZE_BYTES" "$SHA" "$CERT_SHA1" "$GITHUB_REPOSITORY" "$RECV_TAG" "$RECV_ASSET")
 
           if gh release view "$RECV_TAG" >/dev/null 2>&1; then
             echo "Updating existing release ${RECV_TAG}"
@@ -297,16 +297,18 @@ jobs:
       - name: Write job summary
         run: |
           {
-            echo "## Umboni 1.2 Dual Releases Published & Verified"
+            echo "## Umboni 2.0 Dual Releases Published & Verified"
             echo ""
-            echo "### Umboni Initiator 1.2 (\`${INIT_APP_ID}\`)"
+            echo "### Umboni Initiator 2.0 (\`${INIT_APP_ID}\`)"
+            echo "- **Role:** Primary Authoritative App (One-way writer)"
             echo "- **Release Page:** https://github.com/${GITHUB_REPOSITORY}/releases/tag/${INIT_TAG}"
             echo "- **Direct APK Download:** https://github.com/${GITHUB_REPOSITORY}/releases/download/${INIT_TAG}/${INIT_ASSET}"
             echo "- **Size:** ${{ steps.verify.outputs.init_size_human }} (${{ steps.verify.outputs.init_size_bytes }} bytes)"
             echo "- **SHA-256:** \`${{ steps.verify.outputs.init_sha }}\`"
             echo "- **Signer SHA-1:** \`${{ steps.verify.outputs.init_cert_sha1 }}\`"
             echo ""
-            echo "### Umboni Receiver 1.2 (\`${RECV_APP_ID}\`)"
+            echo "### Umboni Receiver 2.0 (\`${RECV_APP_ID}\`)"
+            echo "- **Role:** Read-Only Spouse Companion App"
             echo "- **Release Page:** https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RECV_TAG}"
             echo "- **Direct APK Download:** https://github.com/${GITHUB_REPOSITORY}/releases/download/${RECV_TAG}/${RECV_ASSET}"
             echo "- **Size:** ${{ steps.verify.outputs.recv_size_human }} (${{ steps.verify.outputs.recv_size_bytes }} bytes)"

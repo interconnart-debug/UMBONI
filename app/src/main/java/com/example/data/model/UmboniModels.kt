@@ -215,9 +215,53 @@ data class PairConnectionDoc(
     val partnerBUid: String = "",
     val partnerBName: String = "",
     val partnerBRole: String = RolePreference.RECEIVER.name,
+    val initiatorUid: String = "",
+    val receiverUid: String = "",
+    val lastRoleTransferId: String? = null,
     val status: String = PairStatus.PENDING_APPROVAL.name,
     val approvedByUids: List<String> = emptyList(),
     val connectionMethod: String = ConnectionMethod.QR_CODE.name,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    /** Resolves authoritative Initiator UID, supporting legacy v1.x pair records gracefully. */
+    fun resolvedInitiatorUid(): String =
+        initiatorUid.ifBlank {
+            if (partnerARole == RolePreference.INITIATOR.name) partnerAUid else partnerBUid
+        }
+
+    /** Resolves read-only Receiver UID, supporting legacy v1.x pair records gracefully. */
+    fun resolvedReceiverUid(): String =
+        receiverUid.ifBlank {
+            if (partnerARole == RolePreference.INITIATOR.name) partnerBUid else partnerAUid
+        }
+}
+
+enum class RoleTransferStatus(val label: String) {
+    PENDING("Awaiting Partner Approval"),
+    DECLINED("Declined"),
+    CANCELLED("Cancelled"),
+    COMPLETED("Completed");
+
+    companion object {
+        fun safeParse(raw: String?): RoleTransferStatus =
+            entries.firstOrNull { it.name == raw } ?: PENDING
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class RoleTransferRequestDoc(
+    @DocumentId val requestId: String = "",
+    val pairId: String = "",
+    val memberUids: List<String> = emptyList(),
+    val fromInitiatorUid: String = "",
+    val toInitiatorUid: String = "",
+    val requestedByUid: String = "",
+    val status: String = RoleTransferStatus.PENDING.name,
+    val approvedByUids: List<String> = emptyList(),
+    val backupConfirmed: Boolean = false,
+    val reason: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

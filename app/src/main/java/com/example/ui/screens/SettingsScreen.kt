@@ -71,6 +71,10 @@ import com.example.data.model.ThemeModeOption
 import com.example.data.model.ThemePreset
 import com.example.ui.UmboniUiState
 import com.example.ui.components.AvatarGlyph
+import androidx.compose.material3.Checkbox
+import com.example.data.model.RoleTransferRequestDoc
+import com.example.ui.components.RoleBadge
+import com.example.ui.theme.StatusAcceptedGreen
 import com.example.ui.theme.parseHexColor
 
 @Composable
@@ -79,7 +83,6 @@ fun SettingsScreen(
     onOpenPairing: () -> Unit,
     onUpdateDisplayName: (String) -> Unit,
     onUpdateGender: (GenderOption) -> Unit,
-    onUpdateRole: (RolePreference) -> Unit,
     onUpdateAvatar: (Int) -> Unit,
     onUpdateThemePreset: (ThemePreset) -> Unit,
     onUpdatePalette: (ColorPaletteOption) -> Unit,
@@ -99,6 +102,10 @@ fun SettingsScreen(
     onToggleBiometric: (Boolean) -> Unit,
     onLockNow: () -> Unit,
     onSyncNow: () -> Unit,
+    onBuildBackupJson: () -> String,
+    onRequestRoleTransfer: (backupConfirmed: Boolean, reason: String) -> Unit,
+    onRespondRoleTransfer: (RoleTransferRequestDoc, Boolean) -> Unit,
+    onMessage: (String) -> Unit,
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -110,6 +117,25 @@ fun SettingsScreen(
         mutableStateOf(state.profile.customBgHex ?: "#FAF8F4")
     }
     var showPinDialog by remember { mutableStateOf(false) }
+    var showRoleTransferDialog by remember { mutableStateOf(false) }
+    var backupExportedThisSession by remember { mutableStateOf(false) }
+
+    val saveBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val json = onBuildBackupJson()
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(json.toByteArray(Charsets.UTF_8))
+                }
+                backupExportedThisSession = true
+                onMessage("Backup snapshot saved.")
+            } catch (e: Exception) {
+                onMessage("Backup failed: ${e.localizedMessage}")
+            }
+        }
+    }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -182,24 +208,70 @@ fun SettingsScreen(
                         )
                     }
                 }
-                Text("Dashboard role preference", style = MaterialTheme.typography.labelMedium)
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    RolePreference.entries.forEachIndexed { idx, role ->
-                        SegmentedButton(
-                            selected = state.rolePreference == role,
-                            onClick = { onUpdateRole(role) },
-                            shape = SegmentedButtonDefaults.itemShape(idx, RolePreference.entries.size),
-                            modifier = Modifier.testTag("settings_role_${role.name.lowercase()}")
-                        ) {
-                            Text(role.label)
-                        }
-                    }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Authoritative Role", style = MaterialTheme.typography.labelMedium)
+                    RoleBadge(state.authoritativeRole)
                 }
                 Text(
                     stringResource(R.string.role_gender_neutral_note),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+
+        // Administrative Role Transfer (optional, mutual approval required)
+        if (state.activePair != null) {
+            item {
+                SettingsCard(icon = UmboniIcons.OutlinedBalance, title = "Role Transfer (Mutual Approval)") {
+                    val pending = state.pendingRoleTransfer
+                    if (pending != null) {
+                        val iRequested = pending.requestedByUid == state.userId
+                        Text(
+                            text = if (iRequested) {
+                                "Your role transfer request is waiting for your partner's explicit approval."
+                            } else {
+                                "Your partner requested to transfer Initiator authority. Approving preserves all history and original attribution."
+                            },
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (!iRequested) {
+                                Button(
+                                    onClick = { onRespondRoleTransfer(pending, true) },
+                                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                        containerColor = StatusAcceptedGreen
+                                    ),
+                                    modifier = Modifier.weight(1f).height(48.dp)
+                                ) { Text("Approve") }
+                            }
+                            OutlinedButton(
+                                onClick = { onRespondRoleTransfer(pending, false) },
+                                modifier = Modifier.weight(1f).height(48.dp)
+                            ) { Text(if (iRequested) "Cancel" else "Decline") }
+                        }
+                    } else {
+                        Text(
+                            text = "Optional administrative operation to swap Initiator and Receiver roles. Requires backup confirmation and explicit approval from both accounts.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { saveBackupLauncher.launch("UMBONI_backup_${System.currentTimeMillis()}.json") },
+                                modifier = Modifier.weight(1f).height(48.dp)
+                            ) { Text("Backup JSON") }
+                            Button(
+                                onClick = { showRoleTransferDialog = true },
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("settings_role_transfer_btn")
+                            ) { Text("Transfer Role") }
+                        }
+                    }
+                }
             }
         }
 
@@ -405,8 +477,13 @@ fun SettingsScreen(
         // 6. Dual-APK Info
         item {
             SettingsCard(icon = UmboniIcons.OutlinedDevices, title = "Installation Info") {
+                val accessLabel = if (state.isAuthoritativeInitiator) {
+                    "Primary Initiator (full write & export)"
+                } else {
+                    "Spouse Companion (strict read-only, one-way sync)"
+                }
                 Text(
-                    "Package ID: ${context.packageName}\nActive View: ${state.rolePreference.label} (equal rights)\nCompanion builds: UMBONI-INITIATOR.apk (com.umboni.initiator) & UMBONI-RECEIVER.apk (com.umboni.receiver) are configured in GitHub Actions so both packages can coexist independently on one device.",
+                    "Package ID: ${context.packageName}\nActive Role: $accessLabel\nCompanion builds: UMBONI-INITIATOR.apk (com.umboni.initiator) & UMBONI-RECEIVER.apk (com.umboni.receiver).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -463,6 +540,53 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showPinDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showRoleTransferDialog) {
+        var reason by remember { mutableStateOf("") }
+        var confirmBackup by remember { mutableStateOf(backupExportedThisSession) }
+        AlertDialog(
+            onDismissRequest = { showRoleTransferDialog = false },
+            title = { Text("Request Role Transfer") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Transferring roles moves Primary Initiator authority to the other partner while preserving all historical records and original attribution. Both partners must approve.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = reason,
+                        onValueChange = { if (it.length <= 300) reason = it },
+                        label = { Text("Optional reason") },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = confirmBackup,
+                            onCheckedChange = { confirmBackup = it }
+                        )
+                        Text(
+                            "I confirm a backup snapshot has been saved or is acknowledged.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = confirmBackup,
+                    onClick = {
+                        onRequestRoleTransfer(confirmBackup, reason)
+                        showRoleTransferDialog = false
+                    }
+                ) { Text("Send Request") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRoleTransferDialog = false }) { Text("Cancel") }
             }
         )
     }

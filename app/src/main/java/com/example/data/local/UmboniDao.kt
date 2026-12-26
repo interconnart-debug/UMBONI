@@ -20,6 +20,15 @@ interface UmboniDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAdvances(entities: List<AdvanceEntity>)
 
+    @Query("DELETE FROM advances WHERE recordId = :recordId")
+    suspend fun deleteAdvance(recordId: String)
+
+    @Query("SELECT * FROM advances")
+    suspend fun getAllAdvancesOnce(): List<AdvanceEntity>
+
+    @Query("SELECT * FROM daily_activities")
+    suspend fun getAllDailyActivitiesOnce(): List<DailyActivityEntity>
+
     @Query("SELECT * FROM daily_activities ORDER BY dateIso DESC, updatedAtMillis DESC")
     fun observeDailyActivities(): Flow<List<DailyActivityEntity>>
 

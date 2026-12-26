@@ -43,6 +43,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.UMBONI_KEY_PASSWORD || 'android' }}
         run: |
           chmod +x gradlew
+          rm -rf app/build/generated/res/process*GoogleServices
           ./gradlew :app:assembleRelease -PumboniVariant=initiator
           mkdir -p release-assets
           cp app/build/outputs/apk/release/app-release.apk release-assets/UMBONI-INITIATOR.apk
@@ -54,6 +55,7 @@ jobs:
           STORE_PASSWORD: ${{ secrets.UMBONI_STORE_PASSWORD || 'android' }}
           KEY_PASSWORD: ${{ secrets.UMBONI_KEY_PASSWORD || 'android' }}
         run: |
+          rm -rf app/build/generated/res/process*GoogleServices
           ./gradlew :app:assembleRelease -PumboniVariant=receiver
           cp app/build/outputs/apk/release/app-release.apk release-assets/UMBONI-RECEIVER.apk
           (cd release-assets && sha256sum UMBONI-RECEIVER.apk > UMBONI-RECEIVER.apk.sha256)
@@ -68,7 +70,7 @@ jobs:
           VER="${BASE_TAG#v}"
           TAG="${BASE_TAG}-initiator"
           SHA=$(awk '{print $1}' release-assets/UMBONI-INITIATOR.apk.sha256)
-          NOTES=$(printf 'Signed release APK for **UMBONI INITIATOR %s** (`com.umboni.initiator`).\n\n- **Launcher Label:** `UMBONI Initiator`\n- **Default Dashboard Role:** `INITIATOR` (equal rights; gender-neutral)\n- **SHA-256:** `%s`\n' "$VER" "$SHA")
+          NOTES=$(printf 'Signed release APK for **UMBONI INITIATOR %s** (`com.umboni.initiator`).\n\n- **Launcher Label:** `UMBONI Initiator`\n- **Authority Role:** `INITIATOR` (Flo-style primary writer; gender-neutral)\n- **SHA-256:** `%s`\n' "$VER" "$SHA")
           gh release create "$TAG" \
             release-assets/UMBONI-INITIATOR.apk \
             release-assets/UMBONI-INITIATOR.apk.sha256 \
@@ -87,7 +89,7 @@ jobs:
           VER="${BASE_TAG#v}"
           TAG="${BASE_TAG}-receiver"
           SHA=$(awk '{print $1}' release-assets/UMBONI-RECEIVER.apk.sha256)
-          NOTES=$(printf 'Signed release APK for **UMBONI RECEIVER %s** (`com.umboni.receiver`).\n\n- **Launcher Label:** `UMBONI Receiver`\n- **Default Dashboard Role:** `RECEIVER` (equal rights; gender-neutral)\n- **SHA-256:** `%s`\n' "$VER" "$SHA")
+          NOTES=$(printf 'Signed release APK for **UMBONI RECEIVER %s** (`com.umboni.receiver`).\n\n- **Launcher Label:** `UMBONI Receiver`\n- **Authority Role:** `RECEIVER` (Flo-style read-only spouse companion; gender-neutral)\n- **SHA-256:** `%s`\n' "$VER" "$SHA")
           gh release create "$TAG" \
             release-assets/UMBONI-RECEIVER.apk \
             release-assets/UMBONI-RECEIVER.apk.sha256 \
