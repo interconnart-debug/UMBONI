@@ -70,9 +70,14 @@ class UmboniRepository(
         dao
     )
 
+    fun isCloudAuthenticated(): Boolean = auth.currentUser != null
+
+    fun currentVerifiedEmail(): String? =
+        auth.currentUser?.email?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+
     private fun requireUserId(): String {
         return auth.currentUser?.uid
-            ?: throw IllegalStateException("Please sign in with Google before accessing cloud sync.")
+            ?: throw IllegalStateException("Optional email verification in Pairing is required for remote cloud sync.")
     }
 
     private fun isAuthoritativeInitiator(activePair: PairEntity?, myUid: String): Boolean {
@@ -376,6 +381,7 @@ class UmboniRepository(
     }
 
     suspend fun updateProfileFields(fields: Map<String, Any?>): Result<Unit> {
+        if (auth.currentUser == null) return Result.success(Unit)
         var path = "users/unknown"
         return try {
             val uid = requireUserId()
@@ -397,22 +403,42 @@ class UmboniRepository(
     suspend fun createPairInvite(
         displayName: String,
         rolePreference: RolePreference,
-        method: ConnectionMethod = ConnectionMethod.QR_CODE
+        method: ConnectionMethod = ConnectionMethod.QR_CODE,
+        expectedPartnerEmail: String? = null
     ): Result<String> {
         var path = "pairInvites"
         return try {
-            val uid = requireUserId()
             check(rolePreference == RolePreference.INITIATOR) {
                 "Only the primary Initiator app can generate pairing invitations. Enter your partner's code here to pair."
             }
             val code = generateInviteCode()
+            val normalizedTargetEmail = expectedPartnerEmail?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            if (method == ConnectionMethod.EMAIL_PAIRING) {
+                require(normalizedTargetEmail != null && EMAIL_REGEX.matches(normalizedTargetEmail)) {
+                    "Enter a valid email address for your partner."
+                }
+            }
+            // Local-only mode: non-email methods still generate a temporary offline pairing code/QR without any account!
+            if (auth.currentUser == null) {
+                check(method != ConnectionMethod.EMAIL_PAIRING) {
+                    "Verify your email inside the Email Pairing tab before sending an email-based invitation."
+                }
+                return Result.success(code)
+            }
+            val uid = requireUserId()
+            val myEmail = auth.currentUser?.email?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && EMAIL_REGEX.matches(it) }
+            if (method == ConnectionMethod.EMAIL_PAIRING) {
+                require(myEmail != null && auth.currentUser?.isEmailVerified != false) {
+                    "Your Google email must be verified to use Email Pairing."
+                }
+            }
             path = "pairInvites/$code"
             val expiresAt = System.currentTimeMillis() + INVITE_TTL_MILLIS
             val allowedMethod = when (method) {
                 ConnectionMethod.REMOTE_CLOUD -> ConnectionMethod.QR_CODE.name
                 else -> method.name
             }
-            val payload = mapOf(
+            val payload = mutableMapOf<String, Any>(
                 "creatorUid" to uid,
                 "creatorName" to displayName.trim().ifBlank { "Partner" }.take(60),
                 "creatorRole" to RolePreference.INITIATOR.name,
@@ -422,6 +448,10 @@ class UmboniRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (method == ConnectionMethod.EMAIL_PAIRING && normalizedTargetEmail != null) {
+                payload["targetEmail"] = normalizedTargetEmail
+                if (myEmail != null) payload["creatorEmail"] = myEmail
+            }
             db.collection("pairInvites").document(code).set(payload).await()
             Result.success(code)
         } catch (e: CancellationException) {
@@ -432,15 +462,46 @@ class UmboniRepository(
         }
     }
 
-    suspend fun lookupInvite(rawCode: String): Result<PairInviteDoc?> {
+    suspend fun lookupInvite(
+        rawCode: String,
+        expectedCreatorEmail: String? = null
+    ): Result<PairInviteDoc?> {
         val code = rawCode.trim().uppercase().replace(Regex("[^A-Z0-9\\-]"), "")
         if (code.length !in 4..32) return Result.failure(IllegalArgumentException("Enter a valid invitation code."))
         val path = "pairInvites/$code"
         return try {
-            requireUserId()
+            val uid = auth.currentUser?.uid
+                ?: return Result.failure(
+                    IllegalStateException(
+                        "Offline code entered ($code). Use Bluetooth/Wi-Fi Direct/Hotspot directly nearby, or optionally verify your email in the Email tab for remote cloud pairing."
+                    )
+                )
             val snap = db.collection("pairInvites").document(code).get().await()
             if (!snap.exists()) return Result.success(null)
             val doc = snap.toObject(PairInviteDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?: return Result.success(null)
+
+            val expectedFromUser = expectedCreatorEmail?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            if (expectedFromUser != null) {
+                if (!EMAIL_REGEX.matches(expectedFromUser)) {
+                    return Result.failure(IllegalArgumentException("Enter a valid partner email address."))
+                }
+                val actualCreatorEmail = doc.creatorEmail?.trim()?.lowercase()
+                if (actualCreatorEmail == null || actualCreatorEmail != expectedFromUser) {
+                    return Result.failure(
+                        SecurityException("This invitation code does not match the partner email '$expectedFromUser'.")
+                    )
+                }
+            }
+            val targetEmail = doc.targetEmail?.trim()?.lowercase()
+            if (!targetEmail.isNullOrEmpty() && doc.creatorUid != uid) {
+                val myEmail = auth.currentUser?.email?.trim()?.lowercase()
+                if (myEmail == null || myEmail != targetEmail) {
+                    return Result.failure(
+                        SecurityException("This invitation is reserved for $targetEmail. Verify that email address in the Email Pairing tab first.")
+                    )
+                }
+            }
             Result.success(doc)
         } catch (e: CancellationException) {
             throw e
@@ -461,6 +522,13 @@ class UmboniRepository(
             val uid = requireUserId()
             require(invite.creatorUid != uid) { "You cannot accept your own invitation." }
             require(invite.status == InviteStatus.OPEN.name) { "This invitation is no longer open." }
+            val targetEmail = invite.targetEmail?.trim()?.lowercase()
+            if (!targetEmail.isNullOrEmpty()) {
+                val myEmail = auth.currentUser?.email?.trim()?.lowercase()
+                require(myEmail != null && myEmail == targetEmail) {
+                    "This email-verified invitation is restricted to $targetEmail."
+                }
+            }
             if (accept && invite.expiresAtMillis < System.currentTimeMillis()) {
                 return Result.failure(IllegalStateException("This invitation code has expired. Generate a fresh code."))
             }
@@ -793,8 +861,8 @@ class UmboniRepository(
         )
         dao.upsertAdvance(localEntity)
 
-        if (activePair == null || activePair.status != PairStatus.ACTIVE.name) {
-            if (cleanPrivate != null) {
+        if (activePair == null || activePair.status != PairStatus.ACTIVE.name || auth.currentUser == null) {
+            if (cleanPrivate != null && auth.currentUser != null) {
                 savePrivateNoteRemote(myUid, "ADVANCE", recordId, cleanPrivate)
             }
             return Result.success(localEntity)
@@ -866,7 +934,7 @@ class UmboniRepository(
         )
         dao.upsertAdvance(updatedLocal)
 
-        if (advance.pairId == "local_only") {
+        if (advance.pairId == "local_only" || auth.currentUser == null) {
             return Result.success(updatedLocal)
         }
 
@@ -906,7 +974,7 @@ class UmboniRepository(
         return try {
             requireAuthoritativeInitiator(activePair, myUid)
             dao.deleteAdvance(advance.recordId)
-            if (advance.pairId != "local_only") {
+            if (advance.pairId != "local_only" && auth.currentUser != null) {
                 requireUserId()
                 db.collection("advances").document(advance.recordId).delete().await()
             }
@@ -944,6 +1012,7 @@ class UmboniRepository(
         } else null
         val memberUids = if (canShare && partnerUid != null) listOf(myUid, partnerUid) else listOf(myUid)
 
+        val isLocalOnly = auth.currentUser == null || !hasActivePair
         val localEntity = DailyActivityEntity(
             recordId = recordId,
             pairId = if (hasActivePair) activePair?.pairId else null,
@@ -954,9 +1023,13 @@ class UmboniRepository(
             shareWithPartner = canShare,
             privateNote = cleanPrivate,
             updatedAtMillis = now,
-            syncStatus = SyncStatus.PENDING_UPLOAD.name
+            syncStatus = if (isLocalOnly) SyncStatus.LOCAL_ONLY.name else SyncStatus.PENDING_UPLOAD.name
         )
         dao.upsertDailyActivity(localEntity)
+
+        if (auth.currentUser == null) {
+            return Result.success(localEntity)
+        }
 
         return try {
             val uid = requireUserId()
@@ -1009,7 +1082,7 @@ class UmboniRepository(
         return try {
             requireAuthoritativeInitiator(activePair, myUid)
             dao.deleteDailyActivity(activity.recordId)
-            if (activity.pairId != null) {
+            if (activity.pairId != null && auth.currentUser != null) {
                 requireUserId()
                 db.collection("dailyActivities").document(activity.recordId).delete().await()
             }
@@ -1228,8 +1301,34 @@ class UmboniRepository(
         return "UMB-$p1-$p2"
     }
 
+    /**
+     * Copies any records created in local-only mode into an optionally connected cloud account's
+     * Room database so existing history is never lost when a user enables Email Pairing later.
+     */
+    suspend fun migrateLocalRecordsFrom(localDao: UmboniDao, targetUid: String) {
+        val localAdvances = localDao.getAllAdvancesOnce()
+        val existingAdvIds = dao.getAllAdvancesOnce().map { it.recordId }.toSet()
+        localAdvances.forEach { adv ->
+            if (adv.recordId !in existingAdvIds) {
+                dao.upsertAdvance(
+                    if (adv.pairId == "local_only") adv.copy(initiatorUid = targetUid) else adv
+                )
+            }
+        }
+        val localDays = localDao.getAllDailyActivitiesOnce()
+        val existingDayIds = dao.getAllDailyActivitiesOnce().map { it.recordId }.toSet()
+        localDays.forEach { day ->
+            if (day.recordId !in existingDayIds) {
+                dao.upsertDailyActivity(
+                    if (day.pairId == null) day.copy(ownerUid = targetUid) else day
+                )
+            }
+        }
+    }
+
     private companion object {
         const val TAG = "UmboniRepo"
         const val INVITE_TTL_MILLIS = 24L * 60L * 60L * 1000L
+        val EMAIL_REGEX = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
     }
 }

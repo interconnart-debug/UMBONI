@@ -32,7 +32,6 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -64,7 +63,6 @@ import com.example.data.security.UmboniSecurityManager
 import com.example.notifications.UmboniNotifier
 import com.example.ui.UmboniTab
 import com.example.ui.UmboniViewModel
-import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.signOutUser
 import com.example.ui.components.PinLockOverlay
 import com.example.ui.screens.CalendarScreen
@@ -89,9 +87,20 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/**
+ * Local-first entry point:
+ * - NO email sign-in or registration screen is ever presented on launch.
+ * - Existing Firebase-signed-in installations keep their exact UID, history, pairs, and settings.
+ * - New/unauthenticated installations open straight into the app under a persistent local ID,
+ *   protected by optional local PIN, password, or biometric unlock.
+ * - Optional email verification is available strictly inside the Pairing screen.
+ */
 @Composable
 private fun UmboniRoot() {
+    val context = LocalContext.current
+    val localScopeId = remember(context) { UmboniSecurityManager.getOrCreateLocalUserId(context) }
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var showPairing by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
@@ -102,48 +111,60 @@ private fun UmboniRoot() {
     }
 
     val user = currentUser
-    if (user == null) {
-        UmboniTheme {
-            Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
-                AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+    val activeScopeId = user?.uid ?: localScopeId
+
+    key(activeScopeId) {
+        val vm: UmboniViewModel = viewModel(
+            key = activeScopeId,
+            factory = viewModelFactory {
+                initializer {
+                    val app = checkNotNull(this[APPLICATION_KEY]) {
+                        "APPLICATION_KEY missing from CreationExtras"
+                    }
+                    val databaseId = app.getString(R.string.firestore_database_id)
+                    val firestore = FirebaseFirestore.getInstance(databaseId)
+                    val roomDb = UmboniDatabase.getInstance(app, activeScopeId)
+                    val repository = UmboniRepository(firestore, roomDb.umboniDao())
+                    val security = UmboniSecurityManager(app, activeScopeId)
+                    val notifier = UmboniNotifier(app)
+                    var vmRef: UmboniViewModel? = null
+                    val pairingManager = PairingManager(
+                        context = app,
+                        onNetworkRestored = { vmRef?.flushQueueNow(silent = true) }
+                    )
+                    UmboniViewModel(
+                        repository = repository,
+                        security = security,
+                        pairingManager = pairingManager,
+                        notifier = notifier,
+                        currentUserId = activeScopeId,
+                        initialDisplayName = user?.displayName
+                            ?: user?.email?.substringBefore("@")
+                            ?: "Partner"
+                    ).also { vmRef = it }
+                }
+            }
+        )
+
+        // When a local-only user optionally verifies email inside Pairing, copy any local records over.
+        LaunchedEffect(user?.uid) {
+            val uid = user?.uid
+            if (uid != null && uid != localScopeId) {
+                val app = context.applicationContext
+                val localDb = UmboniDatabase.getInstance(app, localScopeId)
+                val targetDb = UmboniDatabase.getInstance(app, uid)
+                val dbId = app.getString(R.string.firestore_database_id)
+                val repo = UmboniRepository(FirebaseFirestore.getInstance(dbId), targetDb.umboniDao())
+                repo.migrateLocalRecordsFrom(localDb.umboniDao(), uid)
             }
         }
-    } else {
-        key(user.uid) {
-            val vm: UmboniViewModel = viewModel(
-                key = user.uid,
-                factory = viewModelFactory {
-                    initializer {
-                        val app = checkNotNull(this[APPLICATION_KEY]) {
-                            "APPLICATION_KEY missing from CreationExtras"
-                        }
-                        val databaseId = app.getString(R.string.firestore_database_id)
-                        val firestore = FirebaseFirestore.getInstance(databaseId)
-                        val roomDb = UmboniDatabase.getInstance(app, user.uid)
-                        val repository = UmboniRepository(firestore, roomDb.umboniDao())
-                        val security = UmboniSecurityManager(app, user.uid)
-                        val notifier = UmboniNotifier(app)
-                        var vmRef: UmboniViewModel? = null
-                        val pairingManager = PairingManager(
-                            context = app,
-                            onNetworkRestored = { vmRef?.flushQueueNow(silent = true) }
-                        )
-                        UmboniViewModel(
-                            repository = repository,
-                            security = security,
-                            pairingManager = pairingManager,
-                            notifier = notifier,
-                            currentUserId = user.uid,
-                            initialDisplayName = user.displayName ?: user.email?.substringBefore("@") ?: "Partner"
-                        ).also { vmRef = it }
-                    }
-                }
-            )
-            UmboniAuthenticatedApp(
-                viewModel = vm,
-                onSignOutCompleted = { currentUser = Firebase.auth.currentUser }
-            )
-        }
+
+        UmboniAppScaffold(
+            viewModel = vm,
+            showPairing = showPairing,
+            onShowPairingChange = { showPairing = it },
+            onEmailAuthStateChanged = { currentUser = Firebase.auth.currentUser }
+        )
     }
 }
 
@@ -154,9 +175,11 @@ private data class NavItemSpec(
 )
 
 @Composable
-private fun UmboniAuthenticatedApp(
+private fun UmboniAppScaffold(
     viewModel: UmboniViewModel,
-    onSignOutCompleted: () -> Unit
+    showPairing: Boolean,
+    onShowPairingChange: (Boolean) -> Unit,
+    onEmailAuthStateChanged: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -166,7 +189,6 @@ private fun UmboniAuthenticatedApp(
 
     var currentTab by remember { mutableStateOf(UmboniTab.HOME) }
     var recordInitialMode by remember { mutableIntStateOf(0) }
-    var showPairing by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.snackbarEvents.collect { msg ->
@@ -216,6 +238,7 @@ private fun UmboniAuthenticatedApp(
         if (state.isLocked) {
             PinLockOverlay(
                 biometricEnabled = state.isBiometricEnabled,
+                lockType = state.localLockType,
                 onVerifyPin = viewModel::unlockWithPin,
                 onRequestBiometric = { ctx, onErr -> viewModel.unlockWithBiometric(ctx, onErr) }
             )
@@ -225,8 +248,8 @@ private fun UmboniAuthenticatedApp(
                 blePermissions = viewModel.blePermissions(),
                 wifiPermissions = viewModel.wifiDirectPermissions(),
                 hasPermissions = viewModel::hasPermissions,
-                onGenerateInvite = viewModel::generateInvite,
-                onLookupInvite = viewModel::lookupInvite,
+                onGenerateInvite = { method, targetEmail -> viewModel.generateInvite(method, targetEmail) },
+                onLookupInvite = { code, creatorEmail -> viewModel.lookupInvite(code, creatorEmail) },
                 onRespondInvite = viewModel::respondToInvite,
                 onCancelInvite = viewModel::cancelInvite,
                 onDisconnectPair = viewModel::disconnectOrRevokePair,
@@ -237,7 +260,16 @@ private fun UmboniAuthenticatedApp(
                 onStartHotspotHost = viewModel::startHotspotHost,
                 onStopHotspotHost = viewModel::stopHotspotHost,
                 onConnectHotspotPeer = viewModel::connectHotspotPeer,
-                onClose = { showPairing = false }
+                onEmailVerificationComplete = onEmailAuthStateChanged,
+                onDisconnectEmail = {
+                    signOutUser(
+                        credentialManager = credentialManager,
+                        scope = scope,
+                        onBeforeSignOut = { viewModel.cancelListeners() },
+                        onSignOutComplete = onEmailAuthStateChanged
+                    )
+                },
+                onClose = { onShowPairingChange(false) }
             )
         } else {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -318,7 +350,7 @@ private fun UmboniAuthenticatedApp(
                                                 currentTab = UmboniTab.RECORD
                                             }
                                         },
-                                        onOpenPairing = { showPairing = true },
+                                        onOpenPairing = { onShowPairingChange(true) },
                                         onRespondAdvance = { adv, status, exp, note, date ->
                                             viewModel.respondToAdvance(adv, status, exp, note, date)
                                         },
@@ -350,7 +382,7 @@ private fun UmboniAuthenticatedApp(
                                             HomeScreen(
                                                 state = state,
                                                 onNavigateToRecord = {},
-                                                onOpenPairing = { showPairing = true },
+                                                onOpenPairing = { onShowPairingChange(true) },
                                                 onRespondAdvance = { _, _, _, _, _ -> },
                                                 onDeleteAdvance = {},
                                                 onRespondRoleTransfer = viewModel::respondToRoleTransfer,
@@ -370,7 +402,7 @@ private fun UmboniAuthenticatedApp(
 
                                     UmboniTab.SETTINGS -> SettingsScreen(
                                         state = state,
-                                        onOpenPairing = { showPairing = true },
+                                        onOpenPairing = { onShowPairingChange(true) },
                                         onUpdateDisplayName = viewModel::updateDisplayName,
                                         onUpdateGender = viewModel::updateGender,
                                         onUpdateAvatar = viewModel::updateAvatar,
@@ -381,6 +413,7 @@ private fun UmboniAuthenticatedApp(
                                         onUpdateFontScale = viewModel::updateFontScale,
                                         onUpdateNotifications = viewModel::updateNotificationPrefs,
                                         onEnablePin = viewModel::enablePin,
+                                        onEnablePassword = viewModel::enablePassword,
                                         onDisablePin = viewModel::disablePin,
                                         onToggleBiometric = viewModel::toggleBiometric,
                                         onLockNow = viewModel::lockNow,
@@ -396,7 +429,7 @@ private fun UmboniAuthenticatedApp(
                                                 credentialManager = credentialManager,
                                                 scope = scope,
                                                 onBeforeSignOut = { viewModel.cancelListeners() },
-                                                onSignOutComplete = onSignOutCompleted
+                                                onSignOutComplete = onEmailAuthStateChanged
                                             )
                                         }
                                     )

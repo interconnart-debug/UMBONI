@@ -98,6 +98,7 @@ fun SettingsScreen(
         weeklyReport: Boolean
     ) -> Unit,
     onEnablePin: (String) -> Boolean,
+    onEnablePassword: (String) -> Boolean,
     onDisablePin: () -> Unit,
     onToggleBiometric: (Boolean) -> Unit,
     onLockNow: () -> Unit,
@@ -117,6 +118,7 @@ fun SettingsScreen(
         mutableStateOf(state.profile.customBgHex ?: "#FAF8F4")
     }
     var showPinDialog by remember { mutableStateOf(false) }
+    var showPasswordDialog by remember { mutableStateOf(false) }
     var showRoleTransferDialog by remember { mutableStateOf(false) }
     var backupExportedThisSession by remember { mutableStateOf(false) }
 
@@ -443,22 +445,33 @@ fun SettingsScreen(
             }
         }
 
-        // 5. Privacy & Security
+        // 5. Privacy & Security (Local PIN, Password & Biometrics — no email required)
         item {
             SettingsCard(icon = Icons.Outlined.Lock, title = "Privacy & Security") {
+                Text(
+                    "Active app-entry lock: ${state.localLockType.label} (local only — no email required).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = { showPinDialog = true },
-                        modifier = Modifier.weight(1f).height(48.dp)
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("set_pin_btn")
                     ) {
-                        Text(if (state.isPinEnabled) "Change PIN" else "Set PIN Lock")
+                        Text(if (state.localLockType.name == "PIN") "Change PIN" else "Set PIN")
                     }
-                    if (state.isPinEnabled) {
-                        OutlinedButton(
-                            onClick = onDisablePin,
-                            modifier = Modifier.height(48.dp)
-                        ) { Text("Remove") }
+                    OutlinedButton(
+                        onClick = { showPasswordDialog = true },
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("set_password_btn")
+                    ) {
+                        Text(if (state.localLockType.name == "PASSWORD") "Change Pass" else "Set Password")
                     }
+                }
+                if (state.isPinEnabled) {
+                    OutlinedButton(
+                        onClick = onDisablePin,
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("remove_lock_btn")
+                    ) { Text("Remove Local Lock") }
                 }
                 ToggleRow(
                     "Biometric unlock",
@@ -490,18 +503,40 @@ fun SettingsScreen(
             }
         }
 
-        // Sign Out
+        // Optional Cloud Email Disconnect (only shown when user opted into Email Pairing)
         item {
-            OutlinedButton(
-                onClick = onSignOut,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .testTag("sign_out_button")
-            ) {
-                Icon(UmboniIcons.AutoMirroredOutlinedLogout, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(stringResource(R.string.sign_out))
+            if (state.isCloudSignedIn) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Optional Email Pairing connected: ${state.verifiedEmail ?: "Verified account"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = onSignOut,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("sign_out_button")
+                    ) {
+                        Icon(UmboniIcons.AutoMirroredOutlinedLogout, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Disconnect Optional Email")
+                    }
+                }
+            } else {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        "No email account required to use UMBONI. Email is strictly optional inside the Pairing screen.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
             }
         }
 
@@ -540,6 +575,42 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showPinDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showPasswordDialog) {
+        var newPass by remember { mutableStateOf("") }
+        var passError by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showPasswordDialog = false },
+            title = { Text("Set Local App Password") },
+            text = {
+                OutlinedTextField(
+                    value = newPass,
+                    onValueChange = {
+                        if (it.length <= 64) {
+                            newPass = it
+                            passError = null
+                        }
+                    },
+                    label = { Text("6–64 characters (no email required)") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    isError = passError != null,
+                    supportingText = passError?.let { { Text(it) } },
+                    modifier = Modifier.fillMaxWidth().testTag("local_password_input")
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    if (onEnablePassword(newPass)) showPasswordDialog = false
+                    else passError = "Enter 6 to 64 characters."
+                }) { Text("Save Password") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPasswordDialog = false }) { Text("Cancel") }
             }
         )
     }

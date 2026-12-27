@@ -7,12 +7,17 @@ import com.example.data.local.AdvanceEntity
 import com.example.data.local.DailyActivityEntity
 import com.example.data.local.PairEntity
 import com.example.data.model.AdvanceStatus
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.model.ConnectionMethod
 import com.example.data.model.DailyActivityType
 import com.example.data.model.PairConnectionDoc
 import com.example.data.model.ReportPeriod
 import com.example.data.model.RolePreference
+import com.example.data.security.LocalLockType
+import com.example.data.security.UmboniSecurityManager
 import com.example.ui.UmboniTab
 import com.example.ui.UmboniUiState
+import android.content.Context
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -241,6 +246,66 @@ class UmboniCoreTest {
         )
         assertFalse(receiverState.isAuthoritativeInitiator)
         assertEquals(RolePreference.RECEIVER, receiverState.authoritativeRole)
+    }
+
+    @Test
+    fun `v2_1 local entry - password and PIN lock switching without email`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val scopeId = UmboniSecurityManager.getOrCreateLocalUserId(context)
+        assertTrue(scopeId.startsWith("local_"))
+        assertEquals(scopeId, UmboniSecurityManager.getOrCreateLocalUserId(context))
+
+        val sec = UmboniSecurityManager(context, scopeId)
+        sec.clearPin()
+        assertEquals(LocalLockType.NONE, sec.activeLockType())
+        assertFalse(sec.isLockEnabled())
+
+        sec.setPin("2468")
+        assertEquals(LocalLockType.PIN, sec.activeLockType())
+        assertTrue(sec.isLockEnabled())
+        assertTrue(sec.verifyCredential("2468"))
+        assertFalse(sec.verifyCredential("1357"))
+
+        sec.setPassword("MyStrong#Pass")
+        assertEquals(LocalLockType.PASSWORD, sec.activeLockType())
+        assertTrue(sec.isPasswordLockActive())
+        assertTrue(sec.verifyCredential("MyStrong#Pass"))
+        assertFalse(sec.verifyCredential("2468"))
+
+        sec.clearPin()
+        assertEquals(LocalLockType.NONE, sec.activeLockType())
+        assertFalse(sec.isLockEnabled())
+    }
+
+    @Test
+    fun `v2_1 local profile persistence and optional EMAIL_PAIRING connection methods`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val sec = UmboniSecurityManager(context, "local_profile_test_scope")
+        sec.saveLocalProfileFields(
+            mapOf(
+                "displayName" to "Jordan",
+                "themePreset" to "MASCULINE",
+                "colorPalette" to "BLUE",
+                "themeMode" to "DARK",
+                "fontScale" to 1.15f,
+                "discreetNotifications" to false
+            )
+        )
+        val loaded = sec.loadLocalProfile("Default")
+        assertEquals("Jordan", loaded.displayName)
+        assertEquals("MASCULINE", loaded.themePreset)
+        assertEquals("BLUE", loaded.colorPalette)
+        assertEquals("DARK", loaded.themeMode)
+        assertEquals(1.15, loaded.fontScale, 0.01)
+        assertFalse(loaded.discreetNotifications)
+
+        val methods = ConnectionMethod.entries.map { it.name }.toSet()
+        assertTrue(methods.contains("QR_CODE"))
+        assertTrue(methods.contains("INVITE_CODE"))
+        assertTrue(methods.contains("WIFI_DIRECT"))
+        assertTrue(methods.contains("BLE"))
+        assertTrue(methods.contains("LOCAL_HOTSPOT"))
+        assertTrue(methods.contains("EMAIL_PAIRING"))
     }
 
     private fun readZipEntries(bytes: ByteArray): Map<String, String> {

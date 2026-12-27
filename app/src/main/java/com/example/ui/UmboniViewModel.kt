@@ -27,6 +27,7 @@ import com.example.data.model.ThemeModeOption
 import com.example.data.model.ThemePreset
 import com.example.data.model.UserProfile
 import com.example.data.remote.UmboniRepository
+import com.example.data.security.LocalLockType
 import com.example.data.security.UmboniSecurityManager
 import com.example.notifications.UmboniNotifier
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -73,7 +74,10 @@ data class UmboniUiState(
     val nearbyPeers: List<NearbyPeer> = emptyList(),
     val isLocked: Boolean = false,
     val isPinEnabled: Boolean = false,
+    val localLockType: LocalLockType = LocalLockType.NONE,
     val isBiometricEnabled: Boolean = false,
+    val isCloudSignedIn: Boolean = false,
+    val verifiedEmail: String? = null,
     val activeInviteCode: String? = null,
     val lookedUpInvite: PairInviteDoc? = null,
     val isSyncing: Boolean = false,
@@ -136,19 +140,18 @@ class UmboniViewModel(
     private val initialDisplayName: String
 ) : ViewModel() {
 
+    private val isCloudMode: Boolean = repository.isCloudAuthenticated()
+    private val verifiedCloudEmail: String? = repository.currentVerifiedEmail()
+
     private val _profile = MutableStateFlow(
-        UserProfile(
-            docId = currentUserId,
-            userId = currentUserId,
-            displayName = initialDisplayName.ifBlank { "Partner" },
-            rolePreference = RolePreference.safeParse(BuildConfig.DEFAULT_ROLE).name
-        )
+        security.loadLocalProfile(initialDisplayName.ifBlank { "Partner" })
     )
     private val _privateNotesMap = MutableStateFlow<Map<String, String>>(emptyMap())
     private val _myInvites = MutableStateFlow<List<PairInviteDoc>>(emptyList())
     private val _roleTransferRequests = MutableStateFlow<List<RoleTransferRequestDoc>>(emptyList())
-    private val _isLocked = MutableStateFlow(security.isPinEnabled())
-    private val _isPinEnabled = MutableStateFlow(security.isPinEnabled())
+    private val _localLockType = MutableStateFlow(security.activeLockType())
+    private val _isLocked = MutableStateFlow(security.isLockEnabled())
+    private val _isPinEnabled = MutableStateFlow(security.isLockEnabled())
     private val _isBiometricEnabled = MutableStateFlow(security.isBiometricEnabled())
     private val _activeInviteCode = MutableStateFlow<String?>(null)
     private val _lookedUpInvite = MutableStateFlow<PairInviteDoc?>(null)
@@ -174,8 +177,8 @@ class UmboniViewModel(
         combine(_isBiometricEnabled, _activeInviteCode, _lookedUpInvite, _isSyncing, _lastSyncMessage) { bio, code, looked, syncing, msg ->
             Quint(bio, code, looked, syncing, msg)
         },
-        combine(_roleTransferRequests, _lastSyncedAtMillis, _errorMessage) { xfers, lastTs, err ->
-            Triple(xfers, lastTs, err)
+        combine(_roleTransferRequests, _lastSyncedAtMillis, _errorMessage, _localLockType) { xfers, lastTs, err, lockType ->
+            Quad(xfers, lastTs, err, lockType)
         }
     ) { a, b, c, d ->
         val activePair = a.second.firstOrNull { it.status == PairStatus.ACTIVE.name }
@@ -192,7 +195,10 @@ class UmboniViewModel(
             nearbyPeers = b.third,
             isLocked = b.fourth,
             isPinEnabled = b.fifth,
+            localLockType = d.fourth,
             isBiometricEnabled = c.first,
+            isCloudSignedIn = isCloudMode,
+            verifiedEmail = verifiedCloudEmail,
             activeInviteCode = c.second,
             lookedUpInvite = c.third,
             isSyncing = c.fourth,
@@ -209,7 +215,10 @@ class UmboniViewModel(
             profile = _profile.value,
             isLocked = _isLocked.value,
             isPinEnabled = _isPinEnabled.value,
-            isBiometricEnabled = _isBiometricEnabled.value
+            localLockType = _localLockType.value,
+            isBiometricEnabled = _isBiometricEnabled.value,
+            isCloudSignedIn = isCloudMode,
+            verifiedEmail = verifiedCloudEmail
         )
     )
 
@@ -220,8 +229,34 @@ class UmboniViewModel(
 
     private fun bootstrapProfileAndListeners() {
         viewModelScope.launch {
+            if (!isCloudMode) {
+                // Local-only entry: zero email sign-in or Firestore call required!
+                _profile.value = security.loadLocalProfile(initialDisplayName)
+                return@launch
+            }
             val profileResult = repository.ensureProfileExists(currentUserId, initialDisplayName)
-            profileResult.onSuccess { _profile.value = it }
+            profileResult.onSuccess { remote ->
+                _profile.value = remote
+                security.saveLocalProfileFields(
+                    mapOf(
+                        "displayName" to remote.displayName,
+                        "gender" to remote.gender,
+                        "avatarIndex" to remote.avatarIndex,
+                        "themePreset" to remote.themePreset,
+                        "colorPalette" to remote.colorPalette,
+                        "themeMode" to remote.themeMode,
+                        "customAccentHex" to remote.customAccentHex,
+                        "customBgHex" to remote.customBgHex,
+                        "fontScale" to remote.fontScale,
+                        "discreetNotifications" to remote.discreetNotifications,
+                        "notifyPartnerAdvance" to remote.notifyPartnerAdvance,
+                        "notifyResponse" to remote.notifyResponse,
+                        "notifyWithdraw" to remote.notifyWithdraw,
+                        "notifySync" to remote.notifySync,
+                        "notifyWeeklyReport" to remote.notifyWeeklyReport
+                    )
+                )
+            }
             profileResult.onFailure { Log.w(TAG, "Profile bootstrap failed", it) }
             startCloudListeners()
             flushQueueNow(silent = true)
@@ -560,17 +595,27 @@ class UmboniViewModel(
     }
 
     // ---- Pairing ----
-    fun generateInvite(method: ConnectionMethod = ConnectionMethod.QR_CODE) {
+    fun generateInvite(
+        method: ConnectionMethod = ConnectionMethod.QR_CODE,
+        expectedPartnerEmail: String? = null
+    ) {
         val state = uiState.value
         if (!state.isAuthoritativeInitiator) {
             _snackbarEvents.tryEmit("Enter the Initiator's invitation code here to pair as Receiver companion.")
             return
         }
         viewModelScope.launch {
-            repository.createPairInvite(state.profile.displayName, RolePreference.INITIATOR, method)
+            repository.createPairInvite(state.profile.displayName, RolePreference.INITIATOR, method, expectedPartnerEmail)
                 .onSuccess { code ->
                     _activeInviteCode.value = code
-                    _snackbarEvents.tryEmit("Invitation code $code ready.")
+                    val msg = if (method == ConnectionMethod.EMAIL_PAIRING) {
+                        "Email-verified invitation $code ready for ${expectedPartnerEmail?.trim()?.lowercase()}."
+                    } else if (!isCloudMode) {
+                        "Local pairing code $code ready (no email required)."
+                    } else {
+                        "Invitation code $code ready."
+                    }
+                    _snackbarEvents.tryEmit(msg)
                 }
                 .onFailure {
                     _snackbarEvents.tryEmit(it.localizedMessage ?: "Could not create invite.")
@@ -578,9 +623,9 @@ class UmboniViewModel(
         }
     }
 
-    fun lookupInvite(code: String) {
+    fun lookupInvite(code: String, expectedCreatorEmail: String? = null) {
         viewModelScope.launch {
-            repository.lookupInvite(code)
+            repository.lookupInvite(code, expectedCreatorEmail)
                 .onSuccess { doc ->
                     _lookedUpInvite.value = doc
                     if (doc == null) {
@@ -701,17 +746,24 @@ class UmboniViewModel(
     fun wifiDirectPermissions() = pairingManager.requiredWifiDirectPermissions()
     fun hasPermissions(perms: Array<String>) = pairingManager.hasPermissions(perms)
 
-    // ---- Profile, Theme & Notifications ----
+    // ---- Profile, Theme & Notifications (persisted locally + synced when cloud pairing is active) ----
+    private fun saveProfileChange(fields: Map<String, Any?>) {
+        security.saveLocalProfileFields(fields)
+        if (isCloudMode) {
+            viewModelScope.launch { repository.updateProfileFields(fields) }
+        }
+    }
+
     fun updateDisplayName(name: String) {
         val clean = name.trim().take(60)
         if (clean.isEmpty()) return
         _profile.value = _profile.value.copy(displayName = clean)
-        viewModelScope.launch { repository.updateProfileFields(mapOf("displayName" to clean)) }
+        saveProfileChange(mapOf("displayName" to clean))
     }
 
     fun updateGender(gender: GenderOption) {
         _profile.value = _profile.value.copy(gender = gender.name)
-        viewModelScope.launch { repository.updateProfileFields(mapOf("gender" to gender.name)) }
+        saveProfileChange(mapOf("gender" to gender.name))
     }
 
     fun updateRolePreference(@Suppress("UNUSED_PARAMETER") role: RolePreference) {
@@ -723,22 +775,22 @@ class UmboniViewModel(
     fun updateAvatar(index: Int) {
         val safe = index.coerceIn(0, 5)
         _profile.value = _profile.value.copy(avatarIndex = safe.toLong())
-        viewModelScope.launch { repository.updateProfileFields(mapOf("avatarIndex" to safe.toLong())) }
+        saveProfileChange(mapOf("avatarIndex" to safe.toLong()))
     }
 
     fun updateThemePreset(preset: ThemePreset) {
         _profile.value = _profile.value.copy(themePreset = preset.name)
-        viewModelScope.launch { repository.updateProfileFields(mapOf("themePreset" to preset.name)) }
+        saveProfileChange(mapOf("themePreset" to preset.name))
     }
 
     fun updateColorPalette(palette: ColorPaletteOption) {
         _profile.value = _profile.value.copy(colorPalette = palette.name)
-        viewModelScope.launch { repository.updateProfileFields(mapOf("colorPalette" to palette.name)) }
+        saveProfileChange(mapOf("colorPalette" to palette.name))
     }
 
     fun updateThemeMode(mode: ThemeModeOption) {
         _profile.value = _profile.value.copy(themeMode = mode.name)
-        viewModelScope.launch { repository.updateProfileFields(mapOf("themeMode" to mode.name)) }
+        saveProfileChange(mapOf("themeMode" to mode.name))
     }
 
     fun updateCustomColors(accentHex: String?, bgHex: String?) {
@@ -756,13 +808,13 @@ class UmboniViewModel(
         )
         validAccent?.let { map["customAccentHex"] = it }
         validBg?.let { map["customBgHex"] = it }
-        viewModelScope.launch { repository.updateProfileFields(map) }
+        saveProfileChange(map)
     }
 
     fun updateFontScale(scale: Float) {
         val clamped = scale.coerceIn(0.85f, 1.35f)
         _profile.value = _profile.value.copy(fontScale = clamped.toDouble())
-        viewModelScope.launch { repository.updateProfileFields(mapOf("fontScale" to clamped.toDouble())) }
+        saveProfileChange(mapOf("fontScale" to clamped.toDouble()))
     }
 
     fun updateNotificationPrefs(
@@ -781,24 +833,23 @@ class UmboniViewModel(
             notifySync = sync,
             notifyWeeklyReport = weeklyReport
         )
-        viewModelScope.launch {
-            repository.updateProfileFields(
-                mapOf(
-                    "discreetNotifications" to discreet,
-                    "notifyPartnerAdvance" to partnerAdvance,
-                    "notifyResponse" to response,
-                    "notifyWithdraw" to withdraw,
-                    "notifySync" to sync,
-                    "notifyWeeklyReport" to weeklyReport
-                )
+        saveProfileChange(
+            mapOf(
+                "discreetNotifications" to discreet,
+                "notifyPartnerAdvance" to partnerAdvance,
+                "notifyResponse" to response,
+                "notifyWithdraw" to withdraw,
+                "notifySync" to sync,
+                "notifyWeeklyReport" to weeklyReport
             )
-        }
+        )
     }
 
-    // ---- PIN & Biometric Security ----
+    // ---- Local PIN, Password & Biometric Security ----
     fun enablePin(pin: String): Boolean {
         return try {
             security.setPin(pin)
+            _localLockType.value = LocalLockType.PIN
             _isPinEnabled.value = true
             _snackbarEvents.tryEmit("PIN lock enabled.")
             true
@@ -808,25 +859,39 @@ class UmboniViewModel(
         }
     }
 
+    fun enablePassword(password: String): Boolean {
+        return try {
+            security.setPassword(password)
+            _localLockType.value = LocalLockType.PASSWORD
+            _isPinEnabled.value = true
+            _snackbarEvents.tryEmit("Password lock enabled.")
+            true
+        } catch (e: Exception) {
+            _snackbarEvents.tryEmit(e.localizedMessage ?: "Password must be 6 to 64 characters.")
+            false
+        }
+    }
+
     fun disablePin() {
         security.clearPin()
+        _localLockType.value = LocalLockType.NONE
         _isPinEnabled.value = false
         _isBiometricEnabled.value = false
         _isLocked.value = false
-        _snackbarEvents.tryEmit("PIN lock removed.")
+        _snackbarEvents.tryEmit("Local lock removed.")
     }
 
     fun toggleBiometric(enabled: Boolean) {
         if (!_isPinEnabled.value && enabled) {
-            _snackbarEvents.tryEmit("Set a PIN first as your secure fallback.")
+            _snackbarEvents.tryEmit("Set a PIN or password first as your secure fallback.")
             return
         }
         security.setBiometricEnabled(enabled)
         _isBiometricEnabled.value = enabled
     }
 
-    fun unlockWithPin(pin: String): Boolean {
-        val ok = security.verifyPin(pin)
+    fun unlockWithPin(secret: String): Boolean {
+        val ok = security.verifyCredential(secret)
         if (ok) _isLocked.value = false
         return ok
     }
@@ -863,6 +928,13 @@ class UmboniViewModel(
         cancelListeners()
         pairingManager.release()
     }
+
+    private data class Quad<A, B, C, D>(
+        val first: A,
+        val second: B,
+        val third: C,
+        val fourth: D
+    )
 
     private data class Quint<A, B, C, D, E>(
         val first: A,

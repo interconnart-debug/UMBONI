@@ -40,8 +40,12 @@ service cloud.firestore {
       return r in ['INITIATOR', 'RECEIVER'];
     }
 
+    function isValidEmail(s) {
+      return s is string && s.size() >= 5 && s.size() <= 128 && s.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
+    }
+
     function isValidConnectionMethod(m) {
-      return m in ['QR_CODE', 'WIFI_DIRECT', 'BLE', 'LOCAL_HOTSPOT', 'REMOTE_CLOUD'];
+      return m in ['QR_CODE', 'INVITE_CODE', 'WIFI_DIRECT', 'BLE', 'LOCAL_HOTSPOT', 'EMAIL_PAIRING', 'REMOTE_CLOUD'];
     }
 
     // Authoritative Flo-style role check against /pairs/{pairId}
@@ -97,7 +101,9 @@ service cloud.firestore {
       return data.creatorUid is string && data.creatorUid.size() >= 1 && data.creatorUid.size() <= 128 &&
              data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 60 &&
              data.creatorRole == 'INITIATOR' &&
-             data.connectionMethod in ['QR_CODE', 'WIFI_DIRECT', 'BLE', 'LOCAL_HOTSPOT'] &&
+             (!('creatorEmail' in data) || isValidEmail(data.creatorEmail)) &&
+             (!('targetEmail' in data) || isValidEmail(data.targetEmail)) &&
+             data.connectionMethod in ['QR_CODE', 'INVITE_CODE', 'WIFI_DIRECT', 'BLE', 'LOCAL_HOTSPOT', 'EMAIL_PAIRING'] &&
              data.status in ['OPEN', 'ACCEPTED', 'DECLINED', 'CANCELLED'] &&
              (!('responderUid' in data) || (data.responderUid is string && data.responderUid.size() >= 1 && data.responderUid.size() <= 128)) &&
              (!('responderName' in data) || (data.responderName is string && data.responderName.size() >= 1 && data.responderName.size() <= 60)) &&
@@ -264,7 +270,9 @@ service cloud.firestore {
                        incoming().creatorRole == 'INITIATOR' &&
                        incoming().status == 'OPEN' &&
                        incoming().keys().hasAll(['creatorUid', 'creatorName', 'creatorRole', 'connectionMethod', 'status', 'expiresAtMillis', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['creatorUid', 'creatorName', 'creatorRole', 'connectionMethod', 'status', 'expiresAtMillis', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['creatorUid', 'creatorName', 'creatorRole', 'creatorEmail', 'targetEmail', 'connectionMethod', 'status', 'expiresAtMillis', 'createdAt', 'updatedAt']) &&
+                       (incoming().connectionMethod != 'EMAIL_PAIRING' || ('targetEmail' in incoming())) &&
+                       (!('creatorEmail' in incoming()) || (request.auth.token.email_verified == true && request.auth.token.email.lower() == incoming().creatorEmail)) &&
                        isValidPairInvite(incoming());
 
       allow update: if isSignedIn() &&
@@ -280,10 +288,12 @@ service cloud.firestore {
                           incoming().status in ['CANCELLED', 'ACCEPTED', 'DECLINED'] &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'pairId', 'updatedAt'])) ||
                          // Companion (Receiver) accepts or declines an open invitation
+                         // Email is enforced ONLY when the invitation specifies targetEmail
                          (request.auth.uid != existing().creatorUid &&
                           existing().status == 'OPEN' &&
                           incoming().responderUid == request.auth.uid &&
                           incoming().status in ['ACCEPTED', 'DECLINED'] &&
+                          (!('targetEmail' in existing()) || (request.auth.token.email_verified == true && request.auth.token.email.lower() == existing().targetEmail)) &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'responderUid', 'responderName', 'pairId', 'updatedAt']))
                        );
 

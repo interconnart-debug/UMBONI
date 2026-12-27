@@ -53,6 +53,7 @@ import com.example.data.connectivity.QrCodeGenerator
 import com.example.data.model.AdvanceStatus
 import com.example.data.model.DailyActivityType
 import com.example.data.model.RolePreference
+import com.example.data.security.LocalLockType
 import com.example.ui.theme.StatusAcceptedGreen
 import com.example.ui.theme.StatusDeclinedRed
 import com.example.ui.theme.StatusInitiatedBlue
@@ -316,11 +317,13 @@ fun EmptyHintCard(
 @Composable
 fun PinLockOverlay(
     biometricEnabled: Boolean,
+    lockType: LocalLockType = LocalLockType.PIN,
     onVerifyPin: (String) -> Boolean,
     onRequestBiometric: (android.content.Context, (String) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
-    var pin by remember { mutableStateOf("") }
+    val isPassword = lockType == LocalLockType.PASSWORD
+    var secret by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
 
     Box(
@@ -352,23 +355,31 @@ fun PinLockOverlay(
             }
             Text("UMBONI Locked", style = MaterialTheme.typography.headlineMedium)
             Text(
-                "Enter your PIN to view your private relationship records.",
+                if (isPassword) "Enter your local password to unlock your records. No email required."
+                else "Enter your local PIN to unlock your records. No email required.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
             OutlinedTextField(
-                value = pin,
+                value = secret,
                 onValueChange = { value ->
-                    if (value.length <= 8 && value.all { it.isDigit() }) {
-                        pin = value
+                    val accepted = if (isPassword) {
+                        value.length <= 64
+                    } else {
+                        value.length <= 8 && value.all { it.isDigit() }
+                    }
+                    if (accepted) {
+                        secret = value
                         error = null
                     }
                 },
-                label = { Text("PIN") },
+                label = { Text(if (isPassword) "Local Password" else "PIN") },
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = if (isPassword) KeyboardType.Password else KeyboardType.NumberPassword
+                ),
                 isError = error != null,
                 supportingText = error?.let { { Text(it) } },
                 modifier = Modifier
@@ -377,11 +388,11 @@ fun PinLockOverlay(
             )
             Button(
                 onClick = {
-                    if (!onVerifyPin(pin)) {
-                        error = "Incorrect PIN. Try again."
+                    if (!onVerifyPin(secret)) {
+                        error = if (isPassword) "Incorrect password. Try again." else "Incorrect PIN. Try again."
                     }
                 },
-                enabled = pin.length >= 4,
+                enabled = if (isPassword) secret.trim().length >= 6 else secret.length >= 4,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
@@ -397,6 +408,7 @@ fun PinLockOverlay(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp)
+                        .testTag("biometric_unlock_button")
                 ) {
                     Icon(UmboniIcons.OutlinedFingerprint, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(modifier = Modifier.width(8.dp))

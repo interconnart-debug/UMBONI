@@ -520,3 +520,136 @@ test("Mutual-approval Role Transfer swaps authority atomically and preserves his
     throw new Error("Historical initiatorUid attribution must remain immutable");
   }
 });
+
+test("INVITE_CODE needs no email; EMAIL_PAIRING enforces verified creator/target emails without auto-granting", async () => {
+  const aliceVerified = testEnv.authenticatedContext(ALICE_UID, {
+    email: "Alex@Example.com",
+    email_verified: true,
+  }).firestore();
+  const bobVerified = testEnv.authenticatedContext(BOB_UID, {
+    email: "Sam@Example.com",
+    email_verified: true,
+  }).firestore();
+  const bobUnverified = testEnv.authenticatedContext(BOB_UID, {
+    email: "sam@example.com",
+    email_verified: false,
+  }).firestore();
+  const carolWrongEmail = testEnv.authenticatedContext(CAROL_UID, {
+    email: "carol@example.com",
+    email_verified: true,
+  }).firestore();
+  const bobNoEmail = testEnv.authenticatedContext(BOB_UID).firestore();
+  const aliceNoEmail = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Non-email INVITE_CODE works with zero email claims on both sides
+  await assertSucceeds(
+    aliceNoEmail.collection("pairInvites").doc("UMB-CODE").set({
+      creatorUid: ALICE_UID,
+      creatorName: "Alex",
+      creatorRole: "INITIATOR",
+      connectionMethod: "INVITE_CODE",
+      status: "OPEN",
+      expiresAtMillis: Date.now() + 3600_000,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobNoEmail.collection("pairInvites").doc("UMB-CODE").update({
+      status: "ACCEPTED",
+      responderUid: BOB_UID,
+      responderName: "Sam",
+      pairId: "pair_code_1",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // EMAIL_PAIRING without targetEmail MUST FAIL
+  await assertFails(
+    aliceVerified.collection("pairInvites").doc("UMB-EML0").set({
+      creatorUid: ALICE_UID,
+      creatorName: "Alex",
+      creatorRole: "INITIATOR",
+      creatorEmail: "alex@example.com",
+      connectionMethod: "EMAIL_PAIRING",
+      status: "OPEN",
+      expiresAtMillis: Date.now() + 3600_000,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // EMAIL_PAIRING with mismatched creatorEmail MUST FAIL
+  await assertFails(
+    aliceVerified.collection("pairInvites").doc("UMB-EML1").set({
+      creatorUid: ALICE_UID,
+      creatorName: "Alex",
+      creatorRole: "INITIATOR",
+      creatorEmail: "spoof@example.com",
+      targetEmail: "sam@example.com",
+      connectionMethod: "EMAIL_PAIRING",
+      status: "OPEN",
+      expiresAtMillis: Date.now() + 3600_000,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // EMAIL_PAIRING with verified matching creatorEmail succeeds
+  await assertSucceeds(
+    aliceVerified.collection("pairInvites").doc("UMB-EML2").set({
+      creatorUid: ALICE_UID,
+      creatorName: "Alex",
+      creatorRole: "INITIATOR",
+      creatorEmail: "alex@example.com",
+      targetEmail: "sam@example.com",
+      connectionMethod: "EMAIL_PAIRING",
+      status: "OPEN",
+      expiresAtMillis: Date.now() + 3600_000,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Unverified or wrong responder email MUST FAIL on EMAIL_PAIRING invite
+  await assertFails(
+    bobUnverified.collection("pairInvites").doc("UMB-EML2").update({
+      status: "ACCEPTED",
+      responderUid: BOB_UID,
+      responderName: "Sam",
+      pairId: "pair_eml_1",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    carolWrongEmail.collection("pairInvites").doc("UMB-EML2").update({
+      status: "ACCEPTED",
+      responderUid: CAROL_UID,
+      responderName: "Carol",
+      pairId: "pair_eml_1",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    bobNoEmail.collection("pairInvites").doc("UMB-EML2").update({
+      status: "ACCEPTED",
+      responderUid: BOB_UID,
+      responderName: "Sam",
+      pairId: "pair_eml_1",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Verified matching responder email CAN accept invite (still requires mutual pair approval)
+  await assertSucceeds(
+    bobVerified.collection("pairInvites").doc("UMB-EML2").update({
+      status: "ACCEPTED",
+      responderUid: BOB_UID,
+      responderName: "Sam",
+      pairId: "pair_eml_1",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+});
+

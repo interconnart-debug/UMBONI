@@ -109,10 +109,12 @@ enum class ThemeModeOption(val label: String) {
 }
 
 enum class ConnectionMethod(val label: String) {
-    QR_CODE("QR / Invite Code"),
+    QR_CODE("QR Code"),
+    INVITE_CODE("Invitation Code"),
     WIFI_DIRECT("Wi-Fi Direct"),
     BLE("Bluetooth Low Energy"),
     LOCAL_HOTSPOT("Local Wi-Fi / Hotspot"),
+    EMAIL_PAIRING("Email Pairing (Optional)"),
     REMOTE_CLOUD("Secure Cloud Sync");
 
     companion object {
@@ -194,6 +196,8 @@ data class PairInviteDoc(
     val creatorUid: String = "",
     val creatorName: String = "",
     val creatorRole: String = RolePreference.INITIATOR.name,
+    val creatorEmail: String? = null,
+    val targetEmail: String? = null,
     val connectionMethod: String = ConnectionMethod.QR_CODE.name,
     val status: String = InviteStatus.OPEN.name,
     val responderUid: String? = null,
