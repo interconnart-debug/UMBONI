@@ -651,5 +651,43 @@ test("INVITE_CODE needs no email; EMAIL_PAIRING enforces verified creator/target
       updatedAt: new Date(Date.now() - 1000),
     })
   );
+
+  // GOOGLE_SIGN_IN without verified creatorEmail MUST FAIL
+  await assertFails(
+    aliceNoEmail.collection("pairInvites").doc("UMB-GGL0").set({
+      creatorUid: ALICE_UID,
+      creatorName: "Alex",
+      creatorRole: "INITIATOR",
+      connectionMethod: "GOOGLE_SIGN_IN",
+      status: "OPEN",
+      expiresAtMillis: Date.now() + 3600_000,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // GOOGLE_SIGN_IN with verified creatorEmail succeeds, still requires explicit responder approval
+  await assertSucceeds(
+    aliceVerified.collection("pairInvites").doc("UMB-GGL1").set({
+      creatorUid: ALICE_UID,
+      creatorName: "Alex",
+      creatorRole: "INITIATOR",
+      creatorEmail: "alex@example.com",
+      connectionMethod: "GOOGLE_SIGN_IN",
+      status: "OPEN",
+      expiresAtMillis: Date.now() + 3600_000,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobVerified.collection("pairInvites").doc("UMB-GGL1").update({
+      status: "ACCEPTED",
+      responderUid: BOB_UID,
+      responderName: "Sam",
+      pairId: "pair_ggl_1",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
 });
 

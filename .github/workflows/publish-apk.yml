@@ -1,4 +1,4 @@
-name: Build, Verify & Publish Umboni 2.1 Dual APKs
+name: Build, Verify & Publish Umboni 2.2 Dual APKs
 
 on:
   push:
@@ -21,18 +21,18 @@ jobs:
   build-verify-publish:
     runs-on: ubuntu-latest
     env:
-      INIT_TAG: umboni-initiator-v2.1
-      INIT_TITLE: Umboni Initiator 2.1
+      INIT_TAG: umboni-initiator-v2.2
+      INIT_TITLE: Umboni Initiator 2.2
       INIT_APP_ID: com.umboni.initiator
       INIT_LABEL: UMBONI Initiator
       INIT_ASSET: UMBONI-INITIATOR.apk
-      RECV_TAG: umboni-receiver-v2.1
-      RECV_TITLE: Umboni Receiver 2.1
+      RECV_TAG: umboni-receiver-v2.2
+      RECV_TITLE: Umboni Receiver 2.2
       RECV_APP_ID: com.umboni.receiver
       RECV_LABEL: UMBONI Receiver
       RECV_ASSET: UMBONI-RECEIVER.apk
-      EXPECTED_VERSION_NAME: "2.1"
-      EXPECTED_VERSION_CODE: "5"
+      EXPECTED_VERSION_NAME: "2.2"
+      EXPECTED_VERSION_CODE: "6"
       MAX_APK_BYTES: "15000000"
 
     steps:
@@ -194,7 +194,7 @@ jobs:
       - name: 6a. Upload UMBONI-INITIATOR.apk as GitHub Actions artifact
         uses: actions/upload-artifact@v4
         with:
-          name: UMBONI-INITIATOR-2.1
+          name: UMBONI-INITIATOR-2.2
           if-no-files-found: error
           path: |
             dist-apks/UMBONI-INITIATOR.apk
@@ -203,13 +203,13 @@ jobs:
       - name: 6b. Upload UMBONI-RECEIVER.apk as GitHub Actions artifact
         uses: actions/upload-artifact@v4
         with:
-          name: UMBONI-RECEIVER-2.1
+          name: UMBONI-RECEIVER-2.2
           if-no-files-found: error
           path: |
             dist-apks/UMBONI-RECEIVER.apk
             dist-apks/UMBONI-RECEIVER.apk.sha256
 
-      - name: 7a. Create or update Umboni Initiator 2.1 release
+      - name: 7a. Create or update Umboni Initiator 2.2 release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -218,7 +218,7 @@ jobs:
           SIZE_BYTES="${{ steps.verify.outputs.init_size_bytes }}"
           SIZE_HUMAN="${{ steps.verify.outputs.init_size_human }}"
           CERT_SHA1="${{ steps.verify.outputs.init_cert_sha1 }}"
-          NOTES=$(printf '# %s\n\nIndependent Android APK for **UMBONI Initiator** (`versionName 2.1`, `versionCode 5`) — Flo-style **Primary Authoritative Application**.\n\n- **Package ID:** `%s`\n- **Launcher Label:** `%s`\n- **Authority Role:** `INITIATOR` (Primary writer; gender-neutral)\n- **Asset:** `%s`\n- **Size:** %s (%s bytes — under 15 MB)\n- **SHA-256:** `%s`\n- **Signer SHA-1:** `%s`\n- **Direct Download:** https://github.com/%s/releases/download/%s/%s\n\n## Changes in 2.1 (No Email Sign-In on Launch)\n- **Zero Email Sign-In at Startup:** Launches straight into the app with no registration or email prompt required.\n- **Local App-Entry Security:** Choose **No lock**, **PIN** (4–8 digits), or **Password** (6–64 chars), plus optional **device biometrics**.\n- **Optional Email Pairing Only:** Email verification moved strictly into **Pairing -> Email (Optional)** alongside QR Code, Invitation Code, Wi-Fi Direct, BLE, and Local Wi-Fi/Hotspot.\n- **Non-Email Pairing Stays Email-Free:** QR Code, Invite Code, Wi-Fi Direct, BLE, and Hotspot never require an email address.\n- **Mutual Approval Enforced:** Email pairing verifies identity only and never auto-grants access; both partners must approve.\n- **Free Verification Note:** No paid email-verification APIs or gateways are used. Automated email delivery requires a self-hosted SMTP server; optional verification uses free Google OAuth strictly inside the Email Pairing tab.\n\n## Quick Install & Pairing\n1. Install `UMBONI-INITIATOR.apk` on the primary device and `UMBONI-RECEIVER.apk` on the companion device.\n2. Open the app directly (optionally configure a local PIN, password, or biometric lock in **Settings**).\n3. In Initiator, open **Pairing** and choose QR Code, Invite Code, Wi-Fi Direct, BLE, Hotspot, or optional Email pairing.\n4. In Receiver, enter/scan the invite and explicitly approve pairing on both devices.\n' "$INIT_TITLE" "$INIT_APP_ID" "$INIT_LABEL" "$INIT_ASSET" "$SIZE_HUMAN" "$SIZE_BYTES" "$SHA" "$CERT_SHA1" "$GITHUB_REPOSITORY" "$INIT_TAG" "$INIT_ASSET")
+          NOTES=$(printf '# %s\n\nIndependent Android APK for **UMBONI Initiator** (`versionName 2.2`, `versionCode 6`) — Flo-style **Primary Authoritative Application**.\n\n- **Package ID:** `%s`\n- **Launcher Label:** `%s`\n- **Authority Role:** `INITIATOR` (Primary writer; gender-neutral)\n- **Asset:** `%s`\n- **Size:** %s (%s bytes — under 15 MB)\n- **SHA-256:** `%s`\n- **Signer SHA-1:** `%s`\n- **Direct Download:** https://github.com/%s/releases/download/%s/%s\n\n## Changes in 2.2 (App Access & 7 Pairing Methods)\n- **Zero Email or Google Sign-In at Startup:** Opens directly using existing local PIN, password, or device biometrics (or no lock).\n- **7 Selectable Methods in `Pair Device`:**\n  1. **Bluetooth / BLE** (offline nearby discovery)\n  2. **QR Code** (temporary 1-hour QR)\n  3. **Wi-Fi Network / Hotspot** (direct LAN handshake)\n  4. **Wi-Fi Direct** (peer-to-peer, no router/internet)\n  5. **Google Sign-In** (identity verification only inside Pair Device)\n  6. **Invitation Code** (temporary 1-hour expiring code)\n  7. **Email Identification** (partner identification only; never app login)\n- **Hardened Pairing Security:** Explicit mutual approval with partner identity & expiry display, duplicate-connection prevention, self-pairing blocked, expired/used codes rejected, and disconnect/revoke controls.\n- **Free Technology Note:** Bluetooth, Wi-Fi Direct, and Local Wi-Fi operate directly offline. Google Sign-In and Email ID authenticate identity only (no paid APIs) and do not transmit records on their own; remote sync uses free-tier Firebase (or a self-hostable backend). Automated email delivery requires a self-hosted SMTP server.\n' "$INIT_TITLE" "$INIT_APP_ID" "$INIT_LABEL" "$INIT_ASSET" "$SIZE_HUMAN" "$SIZE_BYTES" "$SHA" "$CERT_SHA1" "$GITHUB_REPOSITORY" "$INIT_TAG" "$INIT_ASSET")
 
           if gh release view "$INIT_TAG" >/dev/null 2>&1; then
             echo "Updating existing release ${INIT_TAG}"
@@ -233,7 +233,7 @@ jobs:
               --latest=false
           fi
 
-      - name: 7b. Create or update Umboni Receiver 2.1 release
+      - name: 7b. Create or update Umboni Receiver 2.2 release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -242,7 +242,7 @@ jobs:
           SIZE_BYTES="${{ steps.verify.outputs.recv_size_bytes }}"
           SIZE_HUMAN="${{ steps.verify.outputs.recv_size_human }}"
           CERT_SHA1="${{ steps.verify.outputs.recv_cert_sha1 }}"
-          NOTES=$(printf '# %s\n\nIndependent Android APK for **UMBONI Receiver** (`versionName 2.1`, `versionCode 5`) — Flo-style **Read-Only Spouse Companion Application**.\n\n- **Package ID:** `%s`\n- **Launcher Label:** `%s`\n- **Authority Role:** `RECEIVER` (Strict read-only companion; gender-neutral)\n- **Asset:** `%s`\n- **Size:** %s (%s bytes — under 15 MB)\n- **SHA-256:** `%s`\n- **Signer SHA-1:** `%s`\n- **Direct Download:** https://github.com/%s/releases/download/%s/%s\n\n## Changes in 2.1 (No Email Sign-In on Launch)\n- **Zero Email Sign-In at Startup:** Opens directly without requiring email login or account registration.\n- **Local App-Entry Security:** Protect your companion app with **PIN**, **Password**, or **device biometrics** (or no lock).\n- **Optional Email Pairing Only:** Verify a partner email strictly inside **Pairing -> Email (Optional)** alongside QR Code, Invitation Code, Wi-Fi Direct, BLE, and Local Wi-Fi/Hotspot. All non-email methods remain completely email-free.\n- **Strict Read-Only Companion Preserved:** Enforced at Firestore rules, repository, and UI layers (`Record` tab removed; mutual approval required for pairing and role transfer).\n- **Existing Installs Preserved:** Existing signed-in accounts, paired devices, history, and settings continue unchanged.\n- **Free Verification Note:** No paid email-verification APIs or gateways are used. Automated email sending requires a self-hosted SMTP server; optional verification uses free Google OAuth inside Email Pairing.\n\n## Quick Install & Pairing\n1. Install `UMBONI-RECEIVER.apk` on the companion device and `UMBONI-INITIATOR.apk` on the primary device.\n2. Open both apps directly (optional local PIN/password/biometrics in **Settings**).\n3. In **Pairing**, scan/enter the invite from Initiator (or optionally verify via the Email tab) and approve on both devices.\n' "$RECV_TITLE" "$RECV_APP_ID" "$RECV_LABEL" "$RECV_ASSET" "$SIZE_HUMAN" "$SIZE_BYTES" "$SHA" "$CERT_SHA1" "$GITHUB_REPOSITORY" "$RECV_TAG" "$RECV_ASSET")
+          NOTES=$(printf '# %s\n\nIndependent Android APK for **UMBONI Receiver** (`versionName 2.2`, `versionCode 6`) — Flo-style **Read-Only Spouse Companion Application**.\n\n- **Package ID:** `%s`\n- **Launcher Label:** `%s`\n- **Authority Role:** `RECEIVER` (Strict read-only companion; gender-neutral)\n- **Asset:** `%s`\n- **Size:** %s (%s bytes — under 15 MB)\n- **SHA-256:** `%s`\n- **Signer SHA-1:** `%s`\n- **Direct Download:** https://github.com/%s/releases/download/%s/%s\n\n## Changes in 2.2 (App Access & 7 Pairing Methods)\n- **Zero Email or Google Sign-In at Startup:** Opens directly using local PIN, password, or device biometrics (or no lock).\n- **7 Selectable Methods in `Pair Device`:** Bluetooth / BLE, QR Code, Wi-Fi Network / Hotspot, Wi-Fi Direct, Google Sign-In (identity verification only), Invitation Code (1-hour expiry), and Email Identification (partner ID only).\n- **Hardened Pairing Security:** Partner identity & expiry shown before mutual approval; duplicate/expired/self connections blocked; disconnect and revoke access anytime.\n- **Strict Read-Only Companion Preserved:** Enforced at Firestore rules, repository, and UI layers.\n- **Free Technology Note:** Local offline methods require no server. Google Sign-In / Email ID verify identity only (no paid APIs); remote sync uses free-tier Firebase (or a self-hostable backend). Automated email delivery requires a self-hosted SMTP server.\n' "$RECV_TITLE" "$RECV_APP_ID" "$RECV_LABEL" "$RECV_ASSET" "$SIZE_HUMAN" "$SIZE_BYTES" "$SHA" "$CERT_SHA1" "$GITHUB_REPOSITORY" "$RECV_TAG" "$RECV_ASSET")
 
           if gh release view "$RECV_TAG" >/dev/null 2>&1; then
             echo "Updating existing release ${RECV_TAG}"
@@ -297,18 +297,18 @@ jobs:
       - name: Write job summary
         run: |
           {
-            echo "## Umboni 2.1 Dual Releases Published & Verified"
+            echo "## Umboni 2.2 Dual Releases Published & Verified"
             echo ""
-            echo "### Umboni Initiator 2.1 (\`${INIT_APP_ID}\`)"
-            echo "- **Role:** Primary Authoritative App (One-way writer, no email on launch)"
+            echo "### Umboni Initiator 2.2 (\`${INIT_APP_ID}\`)"
+            echo "- **Role:** Primary Authoritative App (One-way writer, 7 pairing methods, no login on launch)"
             echo "- **Release Page:** https://github.com/${GITHUB_REPOSITORY}/releases/tag/${INIT_TAG}"
             echo "- **Direct APK Download:** https://github.com/${GITHUB_REPOSITORY}/releases/download/${INIT_TAG}/${INIT_ASSET}"
             echo "- **Size:** ${{ steps.verify.outputs.init_size_human }} (${{ steps.verify.outputs.init_size_bytes }} bytes)"
             echo "- **SHA-256:** \`${{ steps.verify.outputs.init_sha }}\`"
             echo "- **Signer SHA-1:** \`${{ steps.verify.outputs.init_cert_sha1 }}\`"
             echo ""
-            echo "### Umboni Receiver 2.1 (\`${RECV_APP_ID}\`)"
-            echo "- **Role:** Read-Only Spouse Companion App (no email on launch)"
+            echo "### Umboni Receiver 2.2 (\`${RECV_APP_ID}\`)"
+            echo "- **Role:** Read-Only Spouse Companion App (7 pairing methods, no login on launch)"
             echo "- **Release Page:** https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RECV_TAG}"
             echo "- **Direct APK Download:** https://github.com/${GITHUB_REPOSITORY}/releases/download/${RECV_TAG}/${RECV_ASSET}"
             echo "- **Size:** ${{ steps.verify.outputs.recv_size_human }} (${{ steps.verify.outputs.recv_size_bytes }} bytes)"

@@ -299,7 +299,7 @@ fun SettingsScreen(
                             .height(48.dp)
                             .testTag("settings_open_pairing_btn")
                     ) {
-                        Text("Manage Pairing")
+                        Text("Pair Device")
                     }
                     OutlinedButton(
                         onClick = onSyncNow,

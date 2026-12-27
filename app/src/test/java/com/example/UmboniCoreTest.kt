@@ -300,11 +300,12 @@ class UmboniCoreTest {
         assertFalse(loaded.discreetNotifications)
 
         val methods = ConnectionMethod.entries.map { it.name }.toSet()
-        assertTrue(methods.contains("QR_CODE"))
-        assertTrue(methods.contains("INVITE_CODE"))
-        assertTrue(methods.contains("WIFI_DIRECT"))
         assertTrue(methods.contains("BLE"))
+        assertTrue(methods.contains("QR_CODE"))
         assertTrue(methods.contains("LOCAL_HOTSPOT"))
+        assertTrue(methods.contains("WIFI_DIRECT"))
+        assertTrue(methods.contains("GOOGLE_SIGN_IN"))
+        assertTrue(methods.contains("INVITE_CODE"))
         assertTrue(methods.contains("EMAIL_PAIRING"))
     }
 

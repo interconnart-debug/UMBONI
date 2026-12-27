@@ -45,7 +45,7 @@ service cloud.firestore {
     }
 
     function isValidConnectionMethod(m) {
-      return m in ['QR_CODE', 'INVITE_CODE', 'WIFI_DIRECT', 'BLE', 'LOCAL_HOTSPOT', 'EMAIL_PAIRING', 'REMOTE_CLOUD'];
+      return m in ['QR_CODE', 'INVITE_CODE', 'WIFI_DIRECT', 'BLE', 'LOCAL_HOTSPOT', 'GOOGLE_SIGN_IN', 'EMAIL_PAIRING', 'REMOTE_CLOUD'];
     }
 
     // Authoritative Flo-style role check against /pairs/{pairId}
@@ -103,7 +103,7 @@ service cloud.firestore {
              data.creatorRole == 'INITIATOR' &&
              (!('creatorEmail' in data) || isValidEmail(data.creatorEmail)) &&
              (!('targetEmail' in data) || isValidEmail(data.targetEmail)) &&
-             data.connectionMethod in ['QR_CODE', 'INVITE_CODE', 'WIFI_DIRECT', 'BLE', 'LOCAL_HOTSPOT', 'EMAIL_PAIRING'] &&
+             data.connectionMethod in ['QR_CODE', 'INVITE_CODE', 'WIFI_DIRECT', 'BLE', 'LOCAL_HOTSPOT', 'GOOGLE_SIGN_IN', 'EMAIL_PAIRING'] &&
              data.status in ['OPEN', 'ACCEPTED', 'DECLINED', 'CANCELLED'] &&
              (!('responderUid' in data) || (data.responderUid is string && data.responderUid.size() >= 1 && data.responderUid.size() <= 128)) &&
              (!('responderName' in data) || (data.responderName is string && data.responderName.size() >= 1 && data.responderName.size() <= 60)) &&
@@ -272,6 +272,7 @@ service cloud.firestore {
                        incoming().keys().hasAll(['creatorUid', 'creatorName', 'creatorRole', 'connectionMethod', 'status', 'expiresAtMillis', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['creatorUid', 'creatorName', 'creatorRole', 'creatorEmail', 'targetEmail', 'connectionMethod', 'status', 'expiresAtMillis', 'createdAt', 'updatedAt']) &&
                        (incoming().connectionMethod != 'EMAIL_PAIRING' || ('targetEmail' in incoming())) &&
+                       (incoming().connectionMethod != 'GOOGLE_SIGN_IN' || ('creatorEmail' in incoming())) &&
                        (!('creatorEmail' in incoming()) || (request.auth.token.email_verified == true && request.auth.token.email.lower() == incoming().creatorEmail)) &&
                        isValidPairInvite(incoming());
 

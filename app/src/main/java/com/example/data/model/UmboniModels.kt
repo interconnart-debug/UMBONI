@@ -109,12 +109,13 @@ enum class ThemeModeOption(val label: String) {
 }
 
 enum class ConnectionMethod(val label: String) {
+    BLE("Bluetooth / BLE"),
     QR_CODE("QR Code"),
-    INVITE_CODE("Invitation Code"),
+    LOCAL_HOTSPOT("Wi-Fi Network / Hotspot"),
     WIFI_DIRECT("Wi-Fi Direct"),
-    BLE("Bluetooth Low Energy"),
-    LOCAL_HOTSPOT("Local Wi-Fi / Hotspot"),
-    EMAIL_PAIRING("Email Pairing (Optional)"),
+    GOOGLE_SIGN_IN("Google Sign-In"),
+    INVITE_CODE("Invitation Code"),
+    EMAIL_PAIRING("Email Identification"),
     REMOTE_CLOUD("Secure Cloud Sync");
 
     companion object {

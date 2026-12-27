@@ -608,12 +608,15 @@ class UmboniViewModel(
             repository.createPairInvite(state.profile.displayName, RolePreference.INITIATOR, method, expectedPartnerEmail)
                 .onSuccess { code ->
                     _activeInviteCode.value = code
-                    val msg = if (method == ConnectionMethod.EMAIL_PAIRING) {
-                        "Email-verified invitation $code ready for ${expectedPartnerEmail?.trim()?.lowercase()}."
-                    } else if (!isCloudMode) {
-                        "Local pairing code $code ready (no email required)."
-                    } else {
-                        "Invitation code $code ready."
+                    val msg = when {
+                        method == ConnectionMethod.EMAIL_PAIRING ->
+                            "Email-bound invite $code ready for ${expectedPartnerEmail?.trim()?.lowercase()} (expires in 1 hour)."
+                        method == ConnectionMethod.GOOGLE_SIGN_IN ->
+                            "Google-verified invite $code ready (expires in 1 hour; mutual approval required)."
+                        !isCloudMode ->
+                            "Local temporary pairing code $code ready (expires in 1 hour, no account required)."
+                        else ->
+                            "Temporary invitation code $code ready (expires in 1 hour)."
                     }
                     _snackbarEvents.tryEmit(msg)
                 }

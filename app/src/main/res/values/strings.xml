@@ -17,7 +17,7 @@
     <string name="action_withdraw">Withdraw</string>
     <string name="action_initiate_advance">Initiate Advance</string>
     <string name="action_log_activity">Log Daily Activity</string>
-    <string name="action_pair_partner">Pair Partner</string>
+    <string name="action_pair_partner">Pair Device</string>
     <string name="export_word">Export Word (.docx)</string>
     <string name="export_excel">Export Excel (.xlsx)</string>
     <string name="notif_channel_updates">UMBONI Updates</string>

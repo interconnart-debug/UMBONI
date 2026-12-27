@@ -1,7 +1,5 @@
 package com.example.ui.screens
 
-import com.example.ui.components.UmboniIcons
-
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -28,9 +26,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Email
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -49,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -70,10 +71,22 @@ import com.example.ui.auth.onGoogleBrowserSignInClicked
 import com.example.ui.auth.onGoogleSignInClicked
 import com.example.ui.components.QrCodeCanvas
 import com.example.ui.components.StatusBadge
+import com.example.ui.components.UmboniIcons
 import com.example.ui.theme.StatusAcceptedGreen
 import com.example.ui.theme.StatusDeclinedRed
 import com.example.ui.theme.StatusPendingYellow
+import kotlin.math.max
 
+/**
+ * Dedicated PAIR DEVICE screen exposing all 7 pairing options:
+ * 1. Bluetooth / BLE          (no account or email required)
+ * 2. QR Code                  (no account or email required)
+ * 3. Wi-Fi Network / Hotspot  (no account or email required)
+ * 4. Wi-Fi Direct             (no account or email required)
+ * 5. Google Sign-In           (identity verification only; mutual approval required)
+ * 6. Invitation Code          (temporary 1-hour expiring code; no account required)
+ * 7. Email Identification     (identify intended partner only; no email login on app launch)
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PairingScreen(
@@ -102,17 +115,21 @@ fun PairingScreen(
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
-    var selectedTab by remember { mutableStateOf(0) }
+    var selectedTab by remember { mutableIntStateOf(0) }
     var codeInput by remember { mutableStateOf("") }
     var hostIpInput by remember { mutableStateOf("") }
 
-    // Optional Email Pairing state (isolated to tab 5; never mandatory for any other method)
+    // Google Sign-In pairing tab state (strictly optional, identity verification only)
+    var googlePartnerEmail by remember { mutableStateOf("") }
+    var googleInviteCodeInput by remember { mutableStateOf("") }
+    var googleAuthLoading by remember { mutableStateOf(false) }
+    var googleAuthError by remember { mutableStateOf<String?>(null) }
+    var showGoogleBrowserFallback by remember { mutableStateOf(false) }
+
+    // Email Identification pairing tab state (strictly optional, never required at launch)
     var partnerEmailToInvite by remember { mutableStateOf("") }
     var initiatorEmailToVerify by remember { mutableStateOf("") }
     var emailInviteCodeInput by remember { mutableStateOf("") }
-    var emailAuthLoading by remember { mutableStateOf(false) }
-    var emailAuthError by remember { mutableStateOf<String?>(null) }
-    var showBrowserFallback by remember { mutableStateOf(false) }
 
     val blePermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -127,6 +144,18 @@ fun PairingScreen(
 
     val bannerPainter = painterResource(R.drawable.img_pairing_banner)
 
+    val methodTabs = remember {
+        listOf(
+            "Bluetooth / BLE",
+            "QR Code",
+            "Wi-Fi Network",
+            "Wi-Fi Direct",
+            "Google Sign-In",
+            "Invitation Code",
+            "Email ID"
+        )
+    }
+
     Surface(
         color = MaterialTheme.colorScheme.background,
         modifier = Modifier
@@ -135,7 +164,7 @@ fun PairingScreen(
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             TopAppBar(
-                title = { Text("Pair Partner") },
+                title = { Text("Pair Device") },
                 navigationIcon = {
                     IconButton(
                         onClick = onClose,
@@ -167,7 +196,7 @@ fun PairingScreen(
                     }
                 }
 
-                // Active Connection Card
+                // Active Connection Card (Disconnect / Revoke)
                 state.activePair?.let { pair ->
                     item {
                         Card(
@@ -191,12 +220,12 @@ fun PairingScreen(
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedButton(
                                         onClick = { onDisconnectPair(pair.pairId, false) },
-                                        modifier = Modifier.weight(1f).height(48.dp)
+                                        modifier = Modifier.weight(1f).height(48.dp).testTag("disconnect_pair_btn")
                                     ) { Text("Disconnect") }
                                     Button(
                                         onClick = { onDisconnectPair(pair.pairId, true) },
                                         colors = ButtonDefaults.buttonColors(containerColor = StatusDeclinedRed),
-                                        modifier = Modifier.weight(1f).height(48.dp)
+                                        modifier = Modifier.weight(1f).height(48.dp).testTag("revoke_pair_btn")
                                     ) { Text("Revoke Access") }
                                 }
                             }
@@ -204,7 +233,7 @@ fun PairingScreen(
                     }
                 }
 
-                // Auto transport recommendation
+                // Header explaining freedom of choice & security
                 item {
                     Surface(
                         shape = MaterialTheme.shapes.medium,
@@ -212,10 +241,10 @@ fun PairingScreen(
                         tonalElevation = 1.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("Choose Any Pairing Method", style = MaterialTheme.typography.titleSmall)
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("7 Ways to Pair — Choose Any Method", style = MaterialTheme.typography.titleSmall)
                             Text(
-                                "Email is optional and never required for QR, Invitation Code, Wi-Fi Direct, Bluetooth/BLE, or Hotspot pairing.",
+                                "Bluetooth, QR Code, Wi-Fi Network, Wi-Fi Direct, and Invitation Code work without email or Google login. Every method requires mutual confirmation and temporary expiring credentials.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -223,46 +252,78 @@ fun PairingScreen(
                     }
                 }
 
-                // All 6 Pairing Methods (Email is strictly optional)
+                // All 7 selectable pairing methods
                 item {
-                    val methods = listOf(
-                        "QR Code",
-                        "Invite Code",
-                        "Wi-Fi Direct",
-                        "BLE",
-                        "Hotspot",
-                        "Email (Optional)"
-                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        methods.forEachIndexed { idx, label ->
+                        methodTabs.forEachIndexed { idx, label ->
                             FilterChip(
                                 selected = selectedTab == idx,
                                 onClick = { selectedTab = idx },
                                 label = { Text(label, maxLines = 1) },
                                 leadingIcon = when (idx) {
-                                    0 -> { { Icon(UmboniIcons.OutlinedQrCode2, contentDescription = null, modifier = Modifier.size(16.dp)) } }
-                                    2 -> { { Icon(UmboniIcons.OutlinedWifi, contentDescription = null, modifier = Modifier.size(16.dp)) } }
-                                    3 -> { { Icon(UmboniIcons.OutlinedBluetooth, contentDescription = null, modifier = Modifier.size(16.dp)) } }
-                                    4 -> { { Icon(UmboniIcons.OutlinedRouter, contentDescription = null, modifier = Modifier.size(16.dp)) } }
-                                    5 -> { { Icon(Icons.Outlined.Email, contentDescription = null, modifier = Modifier.size(16.dp)) } }
+                                    0 -> { { Icon(UmboniIcons.OutlinedBluetooth, contentDescription = null, modifier = Modifier.size(16.dp)) } }
+                                    1 -> { { Icon(UmboniIcons.OutlinedQrCode2, contentDescription = null, modifier = Modifier.size(16.dp)) } }
+                                    2 -> { { Icon(UmboniIcons.OutlinedRouter, contentDescription = null, modifier = Modifier.size(16.dp)) } }
+                                    3 -> { { Icon(UmboniIcons.OutlinedWifi, contentDescription = null, modifier = Modifier.size(16.dp)) } }
+                                    4 -> { { Icon(Icons.Outlined.AccountCircle, contentDescription = null, modifier = Modifier.size(16.dp)) } }
+                                    5 -> { { Icon(UmboniIcons.OutlinedLink, contentDescription = null, modifier = Modifier.size(16.dp)) } }
+                                    6 -> { { Icon(Icons.Outlined.Email, contentDescription = null, modifier = Modifier.size(16.dp)) } }
                                     else -> null
                                 },
                                 modifier = Modifier
                                     .height(48.dp)
-                                    .testTag("pair_tab_${label.lowercase().replace(" ", "_").replace("(", "").replace(")", "")}")
+                                    .testTag("pair_tab_${label.lowercase().replace(" / ", "_").replace(" ", "_").replace("-", "_")}")
                             )
                         }
                     }
                 }
 
                 when (selectedTab) {
-                    // 0 = QR Code (no email required)
+                    // 0 = Bluetooth / BLE (direct offline, no email/Google)
                     0 -> {
+                        item {
+                            Card(
+                                shape = MaterialTheme.shapes.large,
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text("1. Bluetooth / BLE Pairing", style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        "Status: ${state.connectivity.bleStatus}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        "Discovers nearby partner devices offline using Android-native BLE. Shares only a temporary expiring code — never emails, passwords, or private notes.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            onClick = {
+                                                if (hasPermissions(blePermissions)) onStartBle()
+                                                else blePermLauncher.launch(blePermissions)
+                                            },
+                                            modifier = Modifier.weight(1f).height(48.dp).testTag("start_ble_btn")
+                                        ) { Text("Discover & Pair") }
+                                        OutlinedButton(
+                                            onClick = onStopBle,
+                                            modifier = Modifier.height(48.dp)
+                                        ) { Text("Stop") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 1 = QR Code (no email/Google)
+                    1 -> {
                         if (state.isAuthoritativeInitiator) {
                             item {
                                 Card(
@@ -275,9 +336,9 @@ fun PairingScreen(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
-                                        Text("QR Code Pairing (No Email Required)", style = MaterialTheme.typography.titleMedium)
+                                        Text("2. QR Code Pairing", style = MaterialTheme.typography.titleMedium)
                                         Text(
-                                            "Short-lived, revocable QR code containing no permanent password. Both partners must explicitly approve pairing.",
+                                            "Generates a secure, temporary QR code (expires in 1 hour). Contains no permanent credentials and never requires email or Google login.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -296,7 +357,7 @@ fun PairingScreen(
                                                             type = "text/plain"
                                                             putExtra(
                                                                 Intent.EXTRA_TEXT,
-                                                                "Connect to my UMBONI Initiator as Read-Only Companion with this temporary code: $activeCode"
+                                                                "Connect to my UMBONI Initiator as Read-Only Companion with this temporary code (expires in 1 hour): $activeCode"
                                                             )
                                                         }
                                                         context.startActivity(Intent.createChooser(intent, "Share Pairing Code"))
@@ -335,15 +396,266 @@ fun PairingScreen(
                         } else {
                             item {
                                 CompanionPairingNoticeCard(
-                                    title = "QR Pairing (Read-Only Receiver)",
-                                    message = "Ask the Initiator device to generate a QR code, then enter or verify the code under Invitation Code."
+                                    title = "2. QR Code Pairing (Companion)",
+                                    message = "Ask the Initiator device to generate a QR code, then enter or verify the temporary code under Invitation Code."
                                 )
                             }
                         }
                     }
 
-                    // 1 = Invitation Code (no email required)
-                    1 -> {
+                    // 2 = Wi-Fi Network / Mobile Hotspot (no email/Google)
+                    2 -> {
+                        item {
+                            Card(
+                                shape = MaterialTheme.shapes.large,
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text("3. Wi-Fi Network / Mobile Hotspot", style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        "Your Local IP: ${state.connectivity.localIpAddress ?: "Connect both phones to the same Wi-Fi or hotspot"}\nServer: ${state.connectivity.hotspotServerStatus}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        "Direct local LAN handshake with no internet, no paid server, and no email account required.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            onClick = onStartHotspotHost,
+                                            modifier = Modifier.weight(1f).height(48.dp)
+                                        ) { Text("Host Handshake") }
+                                        OutlinedButton(
+                                            onClick = onStopHotspotHost,
+                                            modifier = Modifier.height(48.dp)
+                                        ) { Text("Stop") }
+                                    }
+                                    OutlinedTextField(
+                                        value = hostIpInput,
+                                        onValueChange = { hostIpInput = it },
+                                        label = { Text("Partner's Local IP (e.g. 192.168.43.1)") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedButton(
+                                        onClick = { onConnectHotspotPeer(hostIpInput) },
+                                        enabled = hostIpInput.isNotBlank(),
+                                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                                    ) { Text("Connect Over Wi-Fi Network") }
+                                }
+                            }
+                        }
+                    }
+
+                    // 3 = Wi-Fi Direct (no router, no internet, no email/Google)
+                    3 -> {
+                        item {
+                            Card(
+                                shape = MaterialTheme.shapes.large,
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text("4. Wi-Fi Direct Pairing", style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        "Status: ${state.connectivity.wifiDirectStatus}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        "Peer-to-peer direct radio link between compatible Android devices — no router, no internet, and no account required.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            onClick = {
+                                                if (hasPermissions(wifiPermissions)) onStartWifiDirect()
+                                                else wifiPermLauncher.launch(wifiPermissions)
+                                            },
+                                            modifier = Modifier.weight(1f).height(48.dp)
+                                        ) { Text("Discover Peers") }
+                                        OutlinedButton(
+                                            onClick = onStopWifiDirect,
+                                            modifier = Modifier.height(48.dp)
+                                        ) { Text("Stop") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 4 = Google Sign-In (identity verification ONLY; inside Pair Device only!)
+                    4 -> {
+                        item {
+                            Card(
+                                shape = MaterialTheme.shapes.large,
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.AccountCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        Text("5. Google Sign-In (Identity Verification)", style = MaterialTheme.typography.titleMedium)
+                                    }
+                                    Text(
+                                        "Authenticates your Google account strictly to verify your identity during pairing. Google Sign-In alone never connects devices, never grants access automatically, and does not itself transmit messages or records.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+
+                                    if (!state.isCloudSignedIn) {
+                                        if (googleAuthError != null) {
+                                            Text(
+                                                text = googleAuthError.orEmpty(),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                        }
+                                        Button(
+                                            onClick = {
+                                                googleAuthError = null
+                                                showGoogleBrowserFallback = false
+                                                googleAuthLoading = true
+                                                onGoogleSignInClicked(
+                                                    context = context,
+                                                    credentialManager = credentialManager,
+                                                    onAuthSuccess = {
+                                                        googleAuthLoading = false
+                                                        onEmailVerificationComplete()
+                                                    },
+                                                    onAuthError = { msg, canBrowser ->
+                                                        googleAuthLoading = false
+                                                        googleAuthError = msg
+                                                        showGoogleBrowserFallback = canBrowser
+                                                    },
+                                                    scope = scope,
+                                                    onAuthCancelled = { googleAuthLoading = false }
+                                                )
+                                            },
+                                            enabled = !googleAuthLoading,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(50.dp)
+                                                .testTag("google_pair_signin_btn")
+                                        ) {
+                                            if (googleAuthLoading) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(20.dp),
+                                                    color = MaterialTheme.colorScheme.onPrimary,
+                                                    strokeWidth = 2.dp
+                                                )
+                                            } else {
+                                                Text("Verify with Google Account")
+                                            }
+                                        }
+                                        if (showGoogleBrowserFallback) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    googleAuthError = null
+                                                    googleAuthLoading = true
+                                                    onGoogleBrowserSignInClicked(
+                                                        context = context,
+                                                        onAuthSuccess = {
+                                                            googleAuthLoading = false
+                                                            onEmailVerificationComplete()
+                                                        },
+                                                        onAuthError = { msg ->
+                                                            googleAuthLoading = false
+                                                            googleAuthError = msg
+                                                        },
+                                                        scope = scope,
+                                                        onAuthCancelled = { googleAuthLoading = false }
+                                                    )
+                                                },
+                                                enabled = !googleAuthLoading,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(48.dp)
+                                                    .testTag("google_pair_browser_btn")
+                                            ) {
+                                                Text("Continue in Browser (Google)")
+                                            }
+                                        }
+                                    } else {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                "Google verified: ${state.verifiedEmail ?: "Verified account"}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = StatusAcceptedGreen,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            OutlinedButton(
+                                                onClick = onDisconnectEmail,
+                                                modifier = Modifier.height(48.dp)
+                                            ) { Text("Disconnect") }
+                                        }
+
+                                        if (state.isAuthoritativeInitiator) {
+                                            OutlinedTextField(
+                                                value = googlePartnerEmail,
+                                                onValueChange = { googlePartnerEmail = it },
+                                                label = { Text("Intended Partner Google Email (optional)") },
+                                                placeholder = { Text("partner@gmail.com") },
+                                                singleLine = true,
+                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            Button(
+                                                onClick = {
+                                                    onGenerateInvite(
+                                                        ConnectionMethod.GOOGLE_SIGN_IN,
+                                                        googlePartnerEmail.trim().ifBlank { null }
+                                                    )
+                                                },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(48.dp)
+                                                    .testTag("google_pair_generate_btn")
+                                            ) {
+                                                Text("Create Google-Verified Invite")
+                                            }
+                                            state.activeInviteCode?.let { activeCode ->
+                                                Text(
+                                                    "Share temporary code (1 hr expiry) with your partner: $activeCode",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        } else {
+                                            OutlinedTextField(
+                                                value = googleInviteCodeInput,
+                                                onValueChange = { googleInviteCodeInput = it.uppercase() },
+                                                label = { Text("Partner's Temporary Invite Code") },
+                                                singleLine = true,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            Button(
+                                                onClick = { onLookupInvite(googleInviteCodeInput, null) },
+                                                enabled = googleInviteCodeInput.trim().length >= 4,
+                                                modifier = Modifier.fillMaxWidth().height(48.dp)
+                                            ) {
+                                                Text("Review Partner Identity & Code")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 5 = Invitation Code (temporary 1-hour expiring code; no email/Google)
+                    5 -> {
                         if (state.isAuthoritativeInitiator) {
                             item {
                                 Card(
@@ -352,12 +664,12 @@ fun PairingScreen(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        Text("Generate Invitation Code (No Email Required)", style = MaterialTheme.typography.titleMedium)
+                                        Text("6. Invitation Code (Expiring)", style = MaterialTheme.typography.titleMedium)
                                         Text(
                                             if (state.isCloudSignedIn) {
-                                                "Creates a temporary code for remote or local pairing. Mutual approval is always required."
+                                                "Generates a cryptographically random temporary code that expires in 1 hour. Both partners must explicitly approve."
                                             } else {
-                                                "Local mode: generates a temporary offline pairing code for nearby BLE, Wi-Fi Direct, or Hotspot pairing — no account needed."
+                                                "Local mode: generates a temporary 1-hour pairing code for nearby BLE, Wi-Fi Direct, or Wi-Fi Network pairing — zero account needed."
                                             },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -369,15 +681,33 @@ fun PairingScreen(
                                                 style = MaterialTheme.typography.headlineMedium,
                                                 color = MaterialTheme.colorScheme.primary
                                             )
-                                            OutlinedButton(
-                                                onClick = { onCancelInvite(activeCode) },
-                                                modifier = Modifier.height(48.dp)
-                                            ) { Text("Cancel Code") }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        val intent = Intent(Intent.ACTION_SEND).apply {
+                                                            type = "text/plain"
+                                                            putExtra(
+                                                                Intent.EXTRA_TEXT,
+                                                                "UMBONI temporary pairing code (expires in 1 hour): $activeCode"
+                                                            )
+                                                        }
+                                                        context.startActivity(Intent.createChooser(intent, "Share Pairing Code"))
+                                                    },
+                                                    modifier = Modifier.weight(1f).height(48.dp)
+                                                ) { Text("Share Code") }
+                                                OutlinedButton(
+                                                    onClick = { onCancelInvite(activeCode) },
+                                                    modifier = Modifier.height(48.dp)
+                                                ) { Text("Cancel") }
+                                            }
                                         } else {
                                             Button(
                                                 onClick = { onGenerateInvite(ConnectionMethod.INVITE_CODE, null) },
-                                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("generate_text_invite_btn")
-                                            ) { Text("Generate Invitation Code") }
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(48.dp)
+                                                    .testTag("generate_text_invite_btn")
+                                            ) { Text("Generate Temporary Code") }
                                         }
                                     }
                                 }
@@ -415,120 +745,7 @@ fun PairingScreen(
                         }
                     }
 
-                    // 2 = Wi-Fi Direct (no email required)
-                    2 -> {
-                        item {
-                            Card(
-                                shape = MaterialTheme.shapes.large,
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Text("Wi-Fi Direct (No Email Required)", style = MaterialTheme.typography.titleMedium)
-                                    Text(
-                                        "Status: ${state.connectivity.wifiDirectStatus}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(
-                                            onClick = {
-                                                if (hasPermissions(wifiPermissions)) onStartWifiDirect()
-                                                else wifiPermLauncher.launch(wifiPermissions)
-                                            },
-                                            modifier = Modifier.weight(1f).height(48.dp)
-                                        ) { Text("Discover Peers") }
-                                        OutlinedButton(
-                                            onClick = onStopWifiDirect,
-                                            modifier = Modifier.height(48.dp)
-                                        ) { Text("Stop") }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // 3 = Bluetooth / BLE (no email required)
-                    3 -> {
-                        item {
-                            Card(
-                                shape = MaterialTheme.shapes.large,
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Text("Bluetooth Low Energy (No Email Required)", style = MaterialTheme.typography.titleMedium)
-                                    Text(
-                                        "Status: ${state.connectivity.bleStatus}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        "Broadcasts only your temporary invite code — never email addresses, credentials, or personal notes.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(
-                                            onClick = {
-                                                if (hasPermissions(blePermissions)) onStartBle()
-                                                else blePermLauncher.launch(blePermissions)
-                                            },
-                                            modifier = Modifier.weight(1f).height(48.dp)
-                                        ) { Text("Start BLE Pairing") }
-                                        OutlinedButton(
-                                            onClick = onStopBle,
-                                            modifier = Modifier.height(48.dp)
-                                        ) { Text("Stop") }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // 4 = Local Wi-Fi / Mobile Hotspot (no email required)
-                    4 -> {
-                        item {
-                            Card(
-                                shape = MaterialTheme.shapes.large,
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Text("Local Wi-Fi / Hotspot (No Email Required)", style = MaterialTheme.typography.titleMedium)
-                                    Text(
-                                        "Your IP: ${state.connectivity.localIpAddress ?: "Connect to Wi-Fi or Hotspot"}\nServer: ${state.connectivity.hotspotServerStatus}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(
-                                            onClick = onStartHotspotHost,
-                                            modifier = Modifier.weight(1f).height(48.dp)
-                                        ) { Text("Host Handshake") }
-                                        OutlinedButton(
-                                            onClick = onStopHotspotHost,
-                                            modifier = Modifier.height(48.dp)
-                                        ) { Text("Stop") }
-                                    }
-                                    OutlinedTextField(
-                                        value = hostIpInput,
-                                        onValueChange = { hostIpInput = it },
-                                        label = { Text("Partner's Local IP (e.g. 192.168.43.1)") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    OutlinedButton(
-                                        onClick = { onConnectHotspotPeer(hostIpInput) },
-                                        enabled = hostIpInput.isNotBlank(),
-                                        modifier = Modifier.fillMaxWidth().height(48.dp)
-                                    ) { Text("Connect Over Local Wi-Fi") }
-                                }
-                            }
-                        }
-                    }
-
-                    // 5 = Optional Email Pairing (only place email exists in the entire app!)
+                    // 6 = Email Identification (strictly partner ID during pairing, never app login)
                     else -> {
                         item {
                             Card(
@@ -542,10 +759,10 @@ fun PairingScreen(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Icon(Icons.Outlined.Email, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                        Text("Optional Email Pairing", style = MaterialTheme.typography.titleMedium)
+                                        Text("7. Email Identification", style = MaterialTheme.typography.titleMedium)
                                     }
                                     Text(
-                                        "Use email strictly to identify and verify the intended partner for remote pairing. Pairing never auto-grants access — both partners must confirm the pairing code and explicitly approve.",
+                                        "Uses an email address strictly to identify the intended partner during pairing — never required to open or use UMBONI, and email identification alone never grants access.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -555,7 +772,7 @@ fun PairingScreen(
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Text(
-                                            "Free verification note: uses Google OAuth (no paid email API or subscription gateway). Automated email sending requires your own self-hosted SMTP server if desired; share the generated pairing code directly with your partner.",
+                                            "No paid email API or subscription gateway is used. Automated email delivery requires a self-hosted SMTP server; otherwise verify ownership via the Google Sign-In tab and share the temporary code directly.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.padding(10.dp)
@@ -563,101 +780,28 @@ fun PairingScreen(
                                     }
 
                                     if (!state.isCloudSignedIn) {
-                                        if (emailAuthError != null) {
-                                            Text(
-                                                text = emailAuthError.orEmpty(),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.error
-                                            )
-                                        }
-                                        Button(
-                                            onClick = {
-                                                emailAuthError = null
-                                                showBrowserFallback = false
-                                                emailAuthLoading = true
-                                                onGoogleSignInClicked(
-                                                    context = context,
-                                                    credentialManager = credentialManager,
-                                                    onAuthSuccess = {
-                                                        emailAuthLoading = false
-                                                        onEmailVerificationComplete()
-                                                    },
-                                                    onAuthError = { msg, canBrowser ->
-                                                        emailAuthLoading = false
-                                                        emailAuthError = msg
-                                                        showBrowserFallback = canBrowser
-                                                    },
-                                                    scope = scope,
-                                                    onAuthCancelled = { emailAuthLoading = false }
-                                                )
-                                            },
-                                            enabled = !emailAuthLoading,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(50.dp)
-                                                .testTag("verify_email_pairing_btn")
+                                        Text(
+                                            "To bind a remote invitation strictly to a verified email address, verify your identity in the Google Sign-In pairing tab first — or use any of the 5 offline methods above without an account.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        OutlinedButton(
+                                            onClick = { selectedTab = 4 },
+                                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("goto_google_verify_btn")
                                         ) {
-                                            if (emailAuthLoading) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(20.dp),
-                                                    color = MaterialTheme.colorScheme.onPrimary,
-                                                    strokeWidth = 2.dp
-                                                )
-                                            } else {
-                                                Text("Verify My Email (Optional)")
-                                            }
-                                        }
-                                        if (showBrowserFallback) {
-                                            OutlinedButton(
-                                                onClick = {
-                                                    emailAuthError = null
-                                                    emailAuthLoading = true
-                                                    onGoogleBrowserSignInClicked(
-                                                        context = context,
-                                                        onAuthSuccess = {
-                                                            emailAuthLoading = false
-                                                            onEmailVerificationComplete()
-                                                        },
-                                                        onAuthError = { msg ->
-                                                            emailAuthLoading = false
-                                                            emailAuthError = msg
-                                                        },
-                                                        scope = scope,
-                                                        onAuthCancelled = { emailAuthLoading = false }
-                                                    )
-                                                },
-                                                enabled = !emailAuthLoading,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(48.dp)
-                                                    .testTag("verify_email_browser_btn")
-                                            ) {
-                                                Text("Verify via Browser (Google)")
-                                            }
+                                            Text("Open Google Identity Verification")
                                         }
                                     } else {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                "Verified: ${state.verifiedEmail ?: "Connected account"}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = StatusAcceptedGreen,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            OutlinedButton(
-                                                onClick = onDisconnectEmail,
-                                                modifier = Modifier.height(48.dp)
-                                            ) { Text("Disconnect") }
-                                        }
-
+                                        Text(
+                                            "Verified email: ${state.verifiedEmail ?: "Connected account"}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = StatusAcceptedGreen
+                                        )
                                         if (state.isAuthoritativeInitiator) {
                                             OutlinedTextField(
                                                 value = partnerEmailToInvite,
                                                 onValueChange = { partnerEmailToInvite = it },
-                                                label = { Text("Partner's Verified Email Address") },
+                                                label = { Text("Partner's Email Address") },
                                                 placeholder = { Text("partner@example.com") },
                                                 singleLine = true,
                                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
@@ -682,7 +826,7 @@ fun PairingScreen(
                                             }
                                             state.activeInviteCode?.let { activeCode ->
                                                 Text(
-                                                    "Share this pairing code privately with your partner: $activeCode",
+                                                    "Share this temporary code privately with your partner: $activeCode",
                                                     style = MaterialTheme.typography.bodyMedium,
                                                     color = MaterialTheme.colorScheme.primary
                                                 )
@@ -702,7 +846,7 @@ fun PairingScreen(
                                             OutlinedTextField(
                                                 value = emailInviteCodeInput,
                                                 onValueChange = { emailInviteCodeInput = it.uppercase() },
-                                                label = { Text("Invitation Code (e.g. UMB-8K4P-29QR)") },
+                                                label = { Text("Temporary Invitation Code") },
                                                 singleLine = true,
                                                 modifier = Modifier
                                                     .fillMaxWidth()
@@ -728,9 +872,10 @@ fun PairingScreen(
                     }
                 }
 
-                // Looked-up invite mutual approval card (applies to ALL pairing methods)
+                // Looked-up invite mutual approval card (displays partner identity before approval)
                 state.lookedUpInvite?.let { invite ->
                     item {
+                        val remainingMins = max(0L, (invite.expiresAtMillis - System.currentTimeMillis()) / 60_000L)
                         Card(
                             shape = MaterialTheme.shapes.large,
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
@@ -742,16 +887,21 @@ fun PairingScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Mutual Approval Required", style = MaterialTheme.typography.titleMedium)
+                                    Text("Confirm Partner Identity", style = MaterialTheme.typography.titleMedium)
                                     StatusBadge(invite.status, StatusPendingYellow)
                                 }
                                 val emailInfo = buildString {
-                                    if (!invite.creatorEmail.isNullOrBlank()) append("\nInitiator email: ${invite.creatorEmail}")
+                                    if (!invite.creatorEmail.isNullOrBlank()) append("\nVerified initiator: ${invite.creatorEmail}")
                                     if (!invite.targetEmail.isNullOrBlank()) append("\nIntended partner: ${invite.targetEmail}")
                                 }
                                 Text(
-                                    "Partner: ${invite.creatorName} (${invite.creatorRole} view)\nCode: ${invite.inviteCode}$emailInfo",
+                                    "Partner: ${invite.creatorName} (${invite.creatorRole})\nMethod: ${ConnectionMethod.safeParse(invite.connectionMethod).label}\nCode: ${invite.inviteCode} (expires in ~${remainingMins} min)$emailInfo",
                                     style = MaterialTheme.typography.bodySmall
+                                )
+                                Text(
+                                    "Both partners must explicitly approve before pairing activates. Decline if you do not recognize this identity.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
@@ -807,6 +957,33 @@ fun PairingScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+
+                // Free technology & hosting transparency note
+                item {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Icon(
+                                Icons.Outlined.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                "Free tech note: Bluetooth/BLE, Wi-Fi Direct, and Local Wi-Fi operate directly offline with zero server fees. Google Sign-In and Email ID authenticate identity only — remote sync uses the free-tier Firebase backend (or an independently hostable server).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }

@@ -40,6 +40,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
@@ -415,21 +416,31 @@ class UmboniRepository(
             val normalizedTargetEmail = expectedPartnerEmail?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
             if (method == ConnectionMethod.EMAIL_PAIRING) {
                 require(normalizedTargetEmail != null && EMAIL_REGEX.matches(normalizedTargetEmail)) {
-                    "Enter a valid email address for your partner."
+                    "Enter a valid email address to identify your partner."
                 }
             }
-            // Local-only mode: non-email methods still generate a temporary offline pairing code/QR without any account!
+            if (method == ConnectionMethod.GOOGLE_SIGN_IN && normalizedTargetEmail != null) {
+                require(EMAIL_REGEX.matches(normalizedTargetEmail)) {
+                    "Enter a valid partner Google email address, or leave blank."
+                }
+            }
+            val needsCloudAuth = method == ConnectionMethod.EMAIL_PAIRING || method == ConnectionMethod.GOOGLE_SIGN_IN
+            // Local-only mode: non-account methods generate a temporary offline pairing code/QR with zero login!
             if (auth.currentUser == null) {
-                check(method != ConnectionMethod.EMAIL_PAIRING) {
-                    "Verify your email inside the Email Pairing tab before sending an email-based invitation."
+                check(!needsCloudAuth) {
+                    if (method == ConnectionMethod.GOOGLE_SIGN_IN) {
+                        "Authenticate with Google inside the Google Sign-In pairing tab before creating a Google-verified invitation."
+                    } else {
+                        "Verify your email inside the Email ID pairing tab before creating an email-bound invitation."
+                    }
                 }
                 return Result.success(code)
             }
             val uid = requireUserId()
             val myEmail = auth.currentUser?.email?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && EMAIL_REGEX.matches(it) }
-            if (method == ConnectionMethod.EMAIL_PAIRING) {
+            if (needsCloudAuth) {
                 require(myEmail != null && auth.currentUser?.isEmailVerified != false) {
-                    "Your Google email must be verified to use Email Pairing."
+                    "A verified Google account is required for ${method.label}."
                 }
             }
             path = "pairInvites/$code"
@@ -448,9 +459,11 @@ class UmboniRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            if (method == ConnectionMethod.EMAIL_PAIRING && normalizedTargetEmail != null) {
+            if (needsCloudAuth && myEmail != null) {
+                payload["creatorEmail"] = myEmail
+            }
+            if (normalizedTargetEmail != null && needsCloudAuth) {
                 payload["targetEmail"] = normalizedTargetEmail
-                if (myEmail != null) payload["creatorEmail"] = myEmail
             }
             db.collection("pairInvites").document(code).set(payload).await()
             Result.success(code)
@@ -481,6 +494,15 @@ class UmboniRepository(
             val doc = snap.toObject(PairInviteDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 ?: return Result.success(null)
 
+            if (doc.creatorUid == uid) {
+                return Result.failure(IllegalArgumentException("You cannot pair with your own invitation code."))
+            }
+            if (doc.status != InviteStatus.OPEN.name) {
+                return Result.failure(IllegalStateException("This invitation code has already been used or closed."))
+            }
+            if (doc.expiresAtMillis < System.currentTimeMillis()) {
+                return Result.failure(IllegalStateException("This temporary invitation code has expired. Generate a fresh code."))
+            }
             val expectedFromUser = expectedCreatorEmail?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
             if (expectedFromUser != null) {
                 if (!EMAIL_REGEX.matches(expectedFromUser)) {
@@ -498,7 +520,7 @@ class UmboniRepository(
                 val myEmail = auth.currentUser?.email?.trim()?.lowercase()
                 if (myEmail == null || myEmail != targetEmail) {
                     return Result.failure(
-                        SecurityException("This invitation is reserved for $targetEmail. Verify that email address in the Email Pairing tab first.")
+                        SecurityException("This invitation is reserved for $targetEmail. Verify that account inside Google Sign-In or Email ID pairing first.")
                     )
                 }
             }
@@ -531,6 +553,14 @@ class UmboniRepository(
             }
             if (accept && invite.expiresAtMillis < System.currentTimeMillis()) {
                 return Result.failure(IllegalStateException("This invitation code has expired. Generate a fresh code."))
+            }
+            if (accept) {
+                val alreadyActive = dao.observePairs().first().any { it.status == PairStatus.ACTIVE.name }
+                if (alreadyActive) {
+                    return Result.failure(
+                        IllegalStateException("An active pairing already exists. Disconnect or revoke your current pair first to prevent duplicate connections.")
+                    )
+                }
             }
             val safeMyName = myDisplayName.trim().ifBlank { "Partner" }.take(60)
             if (!accept) {
@@ -609,6 +639,7 @@ class UmboniRepository(
     suspend fun cancelInvite(inviteCode: String): Result<Unit> {
         val path = "pairInvites/$inviteCode"
         return try {
+            if (auth.currentUser == null) return Result.success(Unit)
             requireUserId()
             db.collection("pairInvites").document(inviteCode).update(
                 mapOf(
@@ -1328,7 +1359,7 @@ class UmboniRepository(
 
     private companion object {
         const val TAG = "UmboniRepo"
-        const val INVITE_TTL_MILLIS = 24L * 60L * 60L * 1000L
+        const val INVITE_TTL_MILLIS = 60L * 60L * 1000L // 1 hour temporary expiring pairing credential
         val EMAIL_REGEX = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
     }
 }
