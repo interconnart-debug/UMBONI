@@ -75,3 +75,19 @@ data class PairEntity(
             if (partnerARole == "INITIATOR") partnerBUid else partnerAUid
         }
 }
+
+@Entity(tableName = "chat_messages")
+data class ChatMessageEntity(
+    @PrimaryKey val messageId: String,
+    val pairId: String,
+    val senderUid: String,
+    val senderName: String,
+    val body: String,
+    val linkedRecordId: String? = null,
+    val linkedRecordLabel: String? = null,
+    val sentAtMillis: Long,
+    val deliveryStatus: String,
+    val syncStatus: String,
+    val isFromMe: Boolean
+)
+

@@ -3,7 +3,10 @@ package com.example.ui.screens
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -108,6 +111,8 @@ fun PairingScreen(
     onConnectHotspotPeer: (String) -> Unit,
     onEmailVerificationComplete: () -> Unit,
     onDisconnectEmail: () -> Unit,
+    onStartAutoPair: () -> Unit,
+    onStopAutoPair: () -> Unit,
     onClose: () -> Unit
 ) {
     BackHandler { onClose() }
@@ -140,6 +145,20 @@ fun PairingScreen(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
         if (grants.values.all { it }) onStartWifiDirect()
+    }
+    var selectedQrImageUri by remember { mutableStateOf<Uri?>(null) }
+    val qrGalleryLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            selectedQrImageUri = uri
+            selectedTab = 5
+            Toast.makeText(
+                context,
+                "QR image selected. Offline QR decoding is not bundled to keep APKs compact — enter the printed code under Invitation Code.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     val bannerPainter = painterResource(R.drawable.img_pairing_banner)
@@ -248,6 +267,84 @@ fun PairingScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    }
+                }
+
+                // Automatic 3-Attempt-Per-Method Pairing Card
+                item {
+                    val auto = state.autoPairStatus
+                    Card(
+                        shape = MaterialTheme.shapes.large,
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (auto.isRunning) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Automatic Pairing (3 Retries Each)", style = MaterialTheme.typography.titleSmall)
+                                if (auto.isRunning && auto.currentMethod != null) {
+                                    StatusBadge(
+                                        "${auto.attemptNumber}/${auto.maxAttemptsPerMethod}",
+                                        StatusPendingYellow
+                                    )
+                                } else if (auto.stoppedBecausePaired) {
+                                    StatusBadge("Paired", StatusAcceptedGreen)
+                                }
+                            }
+                            Text(
+                                auto.statusMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                "Cycles BLE → Wi-Fi Direct → Local Wi-Fi → QR Code → Invite Code → Google Sign-In, stopping immediately once verified.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (auto.attemptLog.isNotEmpty()) {
+                                Surface(
+                                    shape = MaterialTheme.shapes.small,
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        auto.attemptLog.takeLast(4).forEach { entry ->
+                                            Text(entry, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = onStartAutoPair,
+                                    enabled = !auto.isRunning && state.activePair == null,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("start_auto_pair_btn")
+                                ) {
+                                    Text(if (auto.isRunning) "Cycling…" else "Start Auto-Pair")
+                                }
+                                if (auto.isRunning) {
+                                    OutlinedButton(
+                                        onClick = onStopAutoPair,
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .testTag("stop_auto_pair_btn")
+                                    ) {
+                                        Text("Stop")
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -397,8 +494,55 @@ fun PairingScreen(
                             item {
                                 CompanionPairingNoticeCard(
                                     title = "2. QR Code Pairing (Companion)",
-                                    message = "Ask the Initiator device to generate a QR code, then enter or verify the temporary code under Invitation Code."
+                                    message = "Ask the Initiator device to generate a QR code, then pick the QR image from Gallery (zero storage permission) or enter the temporary code under Invitation Code."
                                 )
+                            }
+                        }
+                        item {
+                            Card(
+                                shape = MaterialTheme.shapes.large,
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text("Import QR from Gallery", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "Uses Android's zero-permission Photo Picker (no broad storage permission requested).",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (selectedQrImageUri != null) {
+                                        Text(
+                                            "Selected image ready — enter the code shown on the QR under Invitation Code.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                qrGalleryLauncher.launch(
+                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                )
+                                            },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .testTag("qr_pick_gallery_btn")
+                                        ) {
+                                            Text("Pick QR Image")
+                                        }
+                                        OutlinedButton(
+                                            onClick = { selectedTab = 5 },
+                                            modifier = Modifier.height(48.dp)
+                                        ) {
+                                            Text("Enter Code")
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

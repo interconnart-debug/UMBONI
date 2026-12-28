@@ -13,9 +13,10 @@ import java.security.MessageDigest
         AdvanceEntity::class,
         DailyActivityEntity::class,
         OfflineSyncQueueEntity::class,
-        PairEntity::class
+        PairEntity::class,
+        ChatMessageEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class UmboniDatabase : RoomDatabase() {
@@ -38,6 +39,26 @@ abstract class UmboniDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `chat_messages` (" +
+                        "`messageId` TEXT NOT NULL, " +
+                        "`pairId` TEXT NOT NULL, " +
+                        "`senderUid` TEXT NOT NULL, " +
+                        "`senderName` TEXT NOT NULL, " +
+                        "`body` TEXT NOT NULL, " +
+                        "`linkedRecordId` TEXT, " +
+                        "`linkedRecordLabel` TEXT, " +
+                        "`sentAtMillis` INTEGER NOT NULL, " +
+                        "`deliveryStatus` TEXT NOT NULL, " +
+                        "`syncStatus` TEXT NOT NULL, " +
+                        "`isFromMe` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`messageId`))"
+                )
+            }
+        }
+
         fun getInstance(context: Context, userScopeId: String): UmboniDatabase {
             val safeKey = sha256Short(userScopeId)
             return synchronized(this) {
@@ -47,7 +68,7 @@ abstract class UmboniDatabase : RoomDatabase() {
                         UmboniDatabase::class.java,
                         "umboni_$safeKey.db"
                     )
-                        .addMigrations(MIGRATION_1_2)
+                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                         .fallbackToDestructiveMigration(true)
                         .build()
                 }

@@ -309,6 +309,89 @@ class UmboniCoreTest {
         assertTrue(methods.contains("EMAIL_PAIRING"))
     }
 
+    @Test
+    fun `v2_3 AutoPairOrchestrator retries each method 3 times then switches and stops on success`() =
+        kotlinx.coroutines.test.runTest {
+            val attempts = mutableListOf<Pair<ConnectionMethod, Int>>()
+            val orchestrator = com.example.data.connectivity.AutoPairOrchestrator(
+                methods = listOf(
+                    ConnectionMethod.BLE,
+                    ConnectionMethod.WIFI_DIRECT,
+                    ConnectionMethod.LOCAL_HOTSPOT
+                ),
+                maxAttemptsPerMethod = 3,
+                retryDelayMillis = 0L
+            )
+            val result = orchestrator.runUntilPaired(
+                isAlreadyPaired = { false },
+                tryMethodOnce = { method, attempt ->
+                    attempts.add(method to attempt)
+                    method == ConnectionMethod.WIFI_DIRECT && attempt == 2
+                },
+                maxCycles = 1
+            )
+            assertEquals(ConnectionMethod.WIFI_DIRECT, result)
+            // BLE tried exactly 3 times, then WIFI_DIRECT succeeded on attempt 2 and stopped immediately (no LOCAL_HOTSPOT)
+            assertEquals(
+                listOf(
+                    ConnectionMethod.BLE to 1,
+                    ConnectionMethod.BLE to 2,
+                    ConnectionMethod.BLE to 3,
+                    ConnectionMethod.WIFI_DIRECT to 1,
+                    ConnectionMethod.WIFI_DIRECT to 2
+                ),
+                attempts
+            )
+            assertTrue(orchestrator.state.value.stoppedBecausePaired)
+            assertFalse(orchestrator.state.value.isRunning)
+        }
+
+    @Test
+    fun `v2_3 AutoPairOrchestrator skips immediately when already paired`() =
+        kotlinx.coroutines.test.runTest {
+            var calls = 0
+            val orchestrator = com.example.data.connectivity.AutoPairOrchestrator(retryDelayMillis = 0L)
+            val result = orchestrator.runUntilPaired(
+                isAlreadyPaired = { true },
+                tryMethodOnce = { _, _ ->
+                    calls++
+                    false
+                }
+            )
+            assertEquals(null, result)
+            assertEquals(0, calls)
+            assertTrue(orchestrator.state.value.stoppedBecausePaired)
+        }
+
+    @Test
+    fun `v2_3 SupabaseSyncClient blocks secret and service_role keys and falls back gracefully when unconfigured`() {
+        val unconfigured = com.example.data.remote.SupabaseSyncClient(projectUrl = "", publishableKey = "")
+        val unconfState = unconfigured.inspectConfig()
+        assertFalse(unconfState.isConfigured)
+        assertTrue(unconfState.isSafePublicKey)
+
+        val secretKeyClient = com.example.data.remote.SupabaseSyncClient(
+            projectUrl = "https://demo.supabase.co",
+            publishableKey = "sb_secret_should_never_be_allowed"
+        )
+        assertFalse(secretKeyClient.isConfigured())
+        assertFalse(secretKeyClient.inspectConfig().isSafePublicKey)
+
+        val serviceRoleClient = com.example.data.remote.SupabaseSyncClient(
+            projectUrl = "https://demo.supabase.co",
+            publishableKey = "ey_fake_service_role_token"
+        )
+        assertFalse(serviceRoleClient.isConfigured())
+        assertFalse(serviceRoleClient.inspectConfig().isSafePublicKey)
+
+        val validClient = com.example.data.remote.SupabaseSyncClient(
+            projectUrl = "https://demo.supabase.co",
+            publishableKey = "sb_publishable_valid_client_key_12345"
+        )
+        assertTrue(validClient.isConfigured())
+        assertTrue(validClient.inspectConfig().isSafePublicKey)
+    }
+
     private fun readZipEntries(bytes: ByteArray): Map<String, String> {
         val result = mutableMapOf<String, String>()
         ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
@@ -321,3 +404,4 @@ class UmboniCoreTest {
         return result
     }
 }
+

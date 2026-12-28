@@ -107,6 +107,7 @@ fun SettingsScreen(
     onRequestRoleTransfer: (backupConfirmed: Boolean, reason: String) -> Unit,
     onRespondRoleTransfer: (RoleTransferRequestDoc, Boolean) -> Unit,
     onMessage: (String) -> Unit,
+    onCheckSupabaseHealth: () -> Unit,
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -309,6 +310,27 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Sync")
                     }
+                }
+                Text(
+                    "Supabase cloud sync: ${state.supabaseConfig.statusLabel}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                state.supabaseHealthNote?.let { note ->
+                    Text(
+                        "Last check: $note",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                OutlinedButton(
+                    onClick = onCheckSupabaseHealth,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("settings_check_supabase_btn")
+                ) {
+                    Text("Check Supabase Connection")
                 }
             }
         }

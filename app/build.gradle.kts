@@ -67,10 +67,35 @@ android {
         resValue("string", "default_web_client_id", webClientId)
       }
     }
+    // Safe optional Supabase public config (NEVER embed sb_secret_* or service_role keys).
+    val dotEnvFile = rootProject.file(".env")
+    val dotEnvProps = mutableMapOf<String, String>()
+    if (dotEnvFile.exists()) {
+      dotEnvFile.readLines().forEach { line ->
+        val trimmed = line.trim()
+        if (trimmed.isNotEmpty() && !trimmed.startsWith("#") && trimmed.contains("=")) {
+          val idx = trimmed.indexOf('=')
+          val k = trimmed.substring(0, idx).trim()
+          val v = trimmed.substring(idx + 1).trim().trim('"')
+          dotEnvProps[k] = v
+        }
+      }
+    }
+    fun resolveSafePublicEnv(key: String): String {
+      val raw = (System.getenv(key) ?: dotEnvProps[key] ?: "").trim()
+      val lower = raw.lowercase()
+      if (lower.startsWith("sb_secret_") || lower.contains("service_role")) {
+        throw GradleException("SECURITY ERROR: Refusing to embed secret/service_role key for $key in Android APK.")
+      }
+      return raw.replace("\\", "\\\\").replace("\"", "\\\"")
+    }
+    buildConfigField("String", "SUPABASE_URL", "\"${resolveSafePublicEnv("SUPABASE_URL")}\"")
+    buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"${resolveSafePublicEnv("SUPABASE_PUBLISHABLE_KEY")}\"")
+
     minSdk = 24
     targetSdk = 37
-    versionCode = 6
-    versionName = "2.2"
+    versionCode = 7
+    versionName = "2.3"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

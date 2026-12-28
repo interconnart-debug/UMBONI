@@ -36,7 +36,19 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import android.util.Base64
 import java.util.UUID
+
+data class LocalChatPayload(
+    val messageId: String,
+    val pairId: String,
+    val senderUid: String,
+    val senderName: String,
+    val linkedRecordId: String?,
+    val linkedRecordLabel: String?,
+    val sentAtMillis: Long,
+    val body: String
+)
 
 data class NearbyPeer(
     val id: String,
@@ -84,6 +96,9 @@ class PairingManager(
     private var wifiP2pChannel: WifiP2pManager.Channel? = null
     private var wifiP2pReceiver: BroadcastReceiver? = null
     private var localServerSocket: ServerSocket? = null
+    private var localChatServerSocket: ServerSocket? = null
+    @Volatile
+    private var lastConnectedPeerIp: String? = null
 
     private val serviceUuid: ParcelUuid =
         ParcelUuid(UUID.fromString("6E400001-B5A3-F393-E0A9-E50E24DCCA9E"))
@@ -318,6 +333,7 @@ class PairingManager(
             server.use { srv ->
                 val client = srv.accept()
                 client.use { sock ->
+                    lastConnectedPeerIp = sock.inetAddress?.hostAddress
                     val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
                     val writer = PrintWriter(sock.getOutputStream(), true)
                     writer.println("UMBONI_PAIR|$inviteCode|$displayName")
@@ -355,6 +371,7 @@ class PairingManager(
                 if (greeting.startsWith("UMBONI_PAIR|")) {
                     val parts = greeting.split("|")
                     if (parts.size >= 2) {
+                        lastConnectedPeerIp = cleanIp
                         return@withContext Result.success(parts[1])
                     }
                 }
@@ -372,6 +389,118 @@ class PairingManager(
         }
         localServerSocket = null
         _status.value = _status.value.copy(hotspotServerStatus = "Stopped")
+    }
+
+    // ---- 5. Local Wi-Fi / Hotspot Private Chat Relay (offline, no internet required) ----
+    suspend fun startLocalChatServer(
+        expectedPairId: String?,
+        onMessageReceived: (LocalChatPayload) -> Unit
+    ) = withContext(Dispatchers.IO) {
+        stopLocalChatServer()
+        try {
+            val server = ServerSocket(LOCAL_CHAT_PORT)
+            localChatServerSocket = server
+            while (!server.isClosed) {
+                val client = try {
+                    server.accept()
+                } catch (_: Exception) {
+                    break
+                }
+                client.use { sock ->
+                    sock.soTimeout = 5000
+                    lastConnectedPeerIp = sock.inetAddress?.hostAddress
+                    val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
+                    val writer = PrintWriter(sock.getOutputStream(), true)
+                    val line = reader.readLine()
+                    if (line != null && line.startsWith("UMBONI_CHAT|")) {
+                        val parsed = decodeChatFrame(line)
+                        if (parsed != null && (expectedPairId == null || parsed.pairId == expectedPairId)) {
+                            onMessageReceived(parsed)
+                            writer.println("ACK|${parsed.messageId}")
+                        } else {
+                            writer.println("REJECT")
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Closed cleanly on release/stop
+        }
+    }
+
+    suspend fun sendLocalChatMessage(
+        payload: LocalChatPayload,
+        explicitPeerIp: String? = null
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        val targetIp = (explicitPeerIp?.trim()?.takeIf { it.isNotBlank() } ?: lastConnectedPeerIp)
+            ?: return@withContext Result.failure(IllegalStateException("No LAN peer IP known yet."))
+        try {
+            val frame = encodeChatFrame(payload)
+            Socket(targetIp.substringBefore(":"), LOCAL_CHAT_PORT).use { sock ->
+                sock.soTimeout = 5000
+                val writer = PrintWriter(sock.getOutputStream(), true)
+                val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
+                writer.println(frame)
+                val ack = reader.readLine()
+                if (ack == "ACK|${payload.messageId}") {
+                    lastConnectedPeerIp = targetIp.substringBefore(":")
+                    Result.success(true)
+                } else {
+                    Result.failure(IllegalStateException("Peer did not acknowledge message."))
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun setPeerIpForLocalChat(ip: String?) {
+        lastConnectedPeerIp = ip?.trim()?.substringBefore(":")?.takeIf { it.isNotBlank() }
+    }
+
+    fun stopLocalChatServer() {
+        try {
+            localChatServerSocket?.close()
+        } catch (_: Exception) {
+        }
+        localChatServerSocket = null
+    }
+
+    private fun encodeChatFrame(payload: LocalChatPayload): String {
+        fun b64(s: String): String = Base64.encodeToString(s.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        return listOf(
+            "UMBONI_CHAT",
+            b64(payload.messageId),
+            b64(payload.pairId),
+            b64(payload.senderUid),
+            b64(payload.senderName),
+            b64(payload.linkedRecordId.orEmpty()),
+            b64(payload.linkedRecordLabel.orEmpty()),
+            payload.sentAtMillis.toString(),
+            b64(payload.body)
+        ).joinToString("|")
+    }
+
+    private fun decodeChatFrame(line: String): LocalChatPayload? {
+        return try {
+            val parts = line.split("|")
+            if (parts.size != 9 || parts[0] != "UMBONI_CHAT") return null
+            fun unb64(s: String): String = String(Base64.decode(s, Base64.NO_WRAP), Charsets.UTF_8)
+            val linkedId = unb64(parts[5]).takeIf { it.isNotBlank() }
+            val linkedLabel = unb64(parts[6]).takeIf { it.isNotBlank() }
+            LocalChatPayload(
+                messageId = unb64(parts[1]),
+                pairId = unb64(parts[2]),
+                senderUid = unb64(parts[3]),
+                senderName = unb64(parts[4]),
+                linkedRecordId = linkedId,
+                linkedRecordLabel = linkedLabel,
+                sentAtMillis = parts[7].toLong(),
+                body = unb64(parts[8])
+            )
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun updateLocalIp() {
@@ -418,6 +547,7 @@ class PairingManager(
         stopBle()
         stopWifiDirect()
         stopHotspotServer()
+        stopLocalChatServer()
         networkCallback?.let {
             try {
                 connectivityManager.unregisterNetworkCallback(it)
@@ -429,5 +559,6 @@ class PairingManager(
 
     companion object {
         const val LOCAL_PAIR_PORT = 47832
+        const val LOCAL_CHAT_PORT = 47833
     }
 }

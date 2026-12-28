@@ -84,7 +84,8 @@ fun HomeScreen(
     onRespondAdvance: (AdvanceEntity, AdvanceStatus, String?, String?, String?) -> Unit,
     onDeleteAdvance: (AdvanceEntity) -> Unit,
     onRespondRoleTransfer: (RoleTransferRequestDoc, Boolean) -> Unit,
-    onSyncNow: () -> Unit
+    onSyncNow: () -> Unit,
+    onOpenChat: (linkedRecordId: String?, linkedRecordLabel: String?) -> Unit
 ) {
     val isInitiator = state.isAuthoritativeInitiator
     var editDialogAdvance by remember { mutableStateOf<AdvanceEntity?>(null) }
@@ -393,6 +394,48 @@ fun HomeScreen(
             }
         }
 
+        // Private Chat quick entry card
+        item {
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 1.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Private Partner Chat",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = if (state.chatMessages.isEmpty()) {
+                                "Offline LAN & optional Supabase cloud sync"
+                            } else {
+                                "${state.chatMessages.size} message(s) saved privately"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { onOpenChat(null, null) },
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("home_open_chat_btn")
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Chat")
+                    }
+                }
+            }
+        }
+
         // Quick 4-status summary strip
         item {
             Row(
@@ -474,7 +517,13 @@ fun HomeScreen(
                     onSetStatus = { st -> onRespondAdvance(adv, st, null, null, null) },
                     onEdit = { editDialogAdvance = adv },
                     onWithdraw = { withdrawDialogAdvance = adv },
-                    onDelete = { deleteDialogAdvance = adv }
+                    onDelete = { deleteDialogAdvance = adv },
+                    onChatAbout = {
+                        onOpenChat(
+                            adv.recordId,
+                            "${adv.dateIso} • ${AdvanceStatus.safeParse(adv.status).label}"
+                        )
+                    }
                 )
             }
         }
@@ -524,7 +573,13 @@ fun HomeScreen(
                     myUid = state.userId,
                     isInitiator = isInitiator,
                     onEdit = if (isInitiator) ({ editDialogAdvance = adv }) else null,
-                    onDelete = if (isInitiator) ({ deleteDialogAdvance = adv }) else null
+                    onDelete = if (isInitiator) ({ deleteDialogAdvance = adv }) else null,
+                    onChatAbout = {
+                        onOpenChat(
+                            adv.recordId,
+                            "${adv.dateIso} • ${AdvanceStatus.safeParse(adv.status).label}"
+                        )
+                    }
                 )
             }
         }
@@ -677,7 +732,8 @@ private fun InitiatorAdvanceCard(
     onSetStatus: (AdvanceStatus) -> Unit,
     onEdit: () -> Unit,
     onWithdraw: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onChatAbout: () -> Unit
 ) {
     val st = AdvanceStatus.safeParse(advance.status)
     Card(
@@ -770,6 +826,9 @@ private fun InitiatorAdvanceCard(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                TextButton(onClick = onChatAbout) {
+                    Text("Chat")
+                }
                 TextButton(onClick = onEdit, modifier = Modifier.testTag("edit_advance_btn")) {
                     Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
@@ -796,7 +855,8 @@ private fun CompactAdvanceRow(
     myUid: String,
     isInitiator: Boolean,
     onEdit: (() -> Unit)?,
-    onDelete: (() -> Unit)?
+    onDelete: (() -> Unit)?,
+    onChatAbout: () -> Unit
 ) {
     val st = AdvanceStatus.safeParse(advance.status)
     val badgeColor = advanceStatusColor(st)
@@ -858,8 +918,9 @@ private fun CompactAdvanceRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            if (isInitiator && (onEdit != null || onDelete != null)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onChatAbout) { Text("Chat") }
+                if (isInitiator) {
                     onEdit?.let {
                         TextButton(onClick = it) { Text("Edit") }
                     }

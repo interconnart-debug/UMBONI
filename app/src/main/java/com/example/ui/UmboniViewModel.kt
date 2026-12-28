@@ -4,12 +4,16 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
+import com.example.data.connectivity.AutoPairOrchestrator
+import com.example.data.connectivity.AutoPairStatus
 import com.example.data.connectivity.ConnectivityStatus
+import com.example.data.connectivity.LocalChatPayload
 import com.example.data.connectivity.NearbyPeer
 import com.example.data.connectivity.PairingManager
 import com.example.data.export.ReportAnalytics
 import com.example.data.export.ReportSummary
 import com.example.data.local.AdvanceEntity
+import com.example.data.local.ChatMessageEntity
 import com.example.data.local.DailyActivityEntity
 import com.example.data.local.PairEntity
 import com.example.data.model.AdvanceStatus
@@ -26,10 +30,13 @@ import com.example.data.model.RoleTransferStatus
 import com.example.data.model.ThemeModeOption
 import com.example.data.model.ThemePreset
 import com.example.data.model.UserProfile
+import com.example.data.remote.SupabaseConfigState
+import com.example.data.remote.SupabaseSyncClient
 import com.example.data.remote.UmboniRepository
 import com.example.data.security.LocalLockType
 import com.example.data.security.UmboniSecurityManager
 import com.example.notifications.UmboniNotifier
+import java.util.UUID
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -83,7 +90,15 @@ data class UmboniUiState(
     val isSyncing: Boolean = false,
     val lastSyncMessage: String? = null,
     val lastSyncedAtMillis: Long? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val chatMessages: List<ChatMessageEntity> = emptyList(),
+    val autoPairStatus: AutoPairStatus = AutoPairStatus(),
+    val supabaseConfig: SupabaseConfigState = SupabaseConfigState(
+        isConfigured = false,
+        isSafePublicKey = true,
+        statusLabel = "Not configured — local offline mode active"
+    ),
+    val supabaseHealthNote: String? = null
 ) {
     /**
      * Authoritative role enforcement (Flo-style):
@@ -160,6 +175,12 @@ class UmboniViewModel(
     private val _lastSyncedAtMillis = MutableStateFlow<Long?>(null)
     private val _errorMessage = MutableStateFlow<String?>(null)
 
+    private val supabaseClient = SupabaseSyncClient()
+    private val autoPairOrchestrator = AutoPairOrchestrator()
+    private val _supabaseHealthNote = MutableStateFlow<String?>(null)
+    private var autoPairJob: Job? = null
+    private var localChatServerJob: Job? = null
+
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
 
@@ -179,9 +200,17 @@ class UmboniViewModel(
         },
         combine(_roleTransferRequests, _lastSyncedAtMillis, _errorMessage, _localLockType) { xfers, lastTs, err, lockType ->
             Quad(xfers, lastTs, err, lockType)
+        },
+        combine(repository.localChatMessages, autoPairOrchestrator.state, _supabaseHealthNote) { chat, autoPair, supaNote ->
+            Triple(chat, autoPair, supaNote)
         }
-    ) { a, b, c, d ->
+    ) { a, b, c, d, e ->
         val activePair = a.second.firstOrNull { it.status == PairStatus.ACTIVE.name }
+        val filteredChat = if (activePair != null) {
+            e.first.filter { it.pairId == activePair.pairId || it.pairId == "local_only" }
+        } else {
+            e.first
+        }
         UmboniUiState(
             userId = currentUserId,
             profile = a.first,
@@ -205,7 +234,11 @@ class UmboniViewModel(
             lastSyncMessage = c.fifth,
             roleTransferRequests = d.first,
             lastSyncedAtMillis = d.second,
-            errorMessage = d.third
+            errorMessage = d.third,
+            chatMessages = filteredChat,
+            autoPairStatus = e.second,
+            supabaseConfig = supabaseClient.inspectConfig(),
+            supabaseHealthNote = e.third
         )
     }.stateIn(
         scope = viewModelScope,
@@ -218,13 +251,22 @@ class UmboniViewModel(
             localLockType = _localLockType.value,
             isBiometricEnabled = _isBiometricEnabled.value,
             isCloudSignedIn = isCloudMode,
-            verifiedEmail = verifiedCloudEmail
+            verifiedEmail = verifiedCloudEmail,
+            supabaseConfig = supabaseClient.inspectConfig()
         )
     )
 
     init {
         pairingManager.startNetworkMonitoring()
         bootstrapProfileAndListeners()
+        startLocalChatListener()
+        viewModelScope.launch {
+            repository.localPairs.collect { pairs ->
+                if (pairs.any { it.status == PairStatus.ACTIVE.name } && autoPairOrchestrator.state.value.isRunning) {
+                    stopAutoPairing()
+                }
+            }
+        }
     }
 
     private fun bootstrapProfileAndListeners() {
@@ -391,10 +433,12 @@ class UmboniViewModel(
             try {
                 val activePair = uiState.value.activePair
                 val flushed = repository.flushOfflineQueue(activePair)
+                val chatSynced = syncPendingChatWithSupabase(activePair)
                 pairingManager.updateLocalIp()
                 _lastSyncedAtMillis.value = System.currentTimeMillis()
-                if (flushed > 0) {
-                    val msg = "Synchronized $flushed offline record(s) to companion."
+                val totalSynced = flushed + chatSynced
+                if (totalSynced > 0) {
+                    val msg = "Synchronized $totalSynced offline item(s)."
                     _lastSyncMessage.value = msg
                     _snackbarEvents.tryEmit(msg)
                     if (_profile.value.notifySync) {
@@ -412,6 +456,198 @@ class UmboniViewModel(
             } finally {
                 _isSyncing.value = false
             }
+        }
+    }
+
+    // ---- Automatic 3-Attempt-Per-Method Pairing ----
+    fun startAutoPairing() {
+        if (uiState.value.activePair != null) {
+            _snackbarEvents.tryEmit("Already paired — duplicate pairing prevented.")
+            return
+        }
+        autoPairJob?.cancel()
+        autoPairJob = viewModelScope.launch {
+            val connectedMethod = autoPairOrchestrator.runUntilPaired(
+                isAlreadyPaired = { uiState.value.activePair != null },
+                tryMethodOnce = { method, _ ->
+                    when (method) {
+                        ConnectionMethod.BLE -> {
+                            if (pairingManager.hasPermissions(pairingManager.requiredBlePermissions())) {
+                                startBlePairing()
+                            }
+                            uiState.value.activePair != null
+                        }
+                        ConnectionMethod.WIFI_DIRECT -> {
+                            if (pairingManager.hasPermissions(pairingManager.requiredWifiDirectPermissions())) {
+                                startWifiDirectPairing()
+                            }
+                            uiState.value.activePair != null
+                        }
+                        ConnectionMethod.LOCAL_HOTSPOT -> {
+                            pairingManager.updateLocalIp()
+                            if (pairingManager.status.value.localIpAddress != null) {
+                                startHotspotHost()
+                            }
+                            uiState.value.activePair != null
+                        }
+                        ConnectionMethod.QR_CODE -> {
+                            if (uiState.value.isAuthoritativeInitiator && _activeInviteCode.value == null) {
+                                generateInvite(ConnectionMethod.QR_CODE, null)
+                            }
+                            uiState.value.activePair != null
+                        }
+                        ConnectionMethod.INVITE_CODE -> {
+                            if (uiState.value.isAuthoritativeInitiator && _activeInviteCode.value == null) {
+                                generateInvite(ConnectionMethod.INVITE_CODE, null)
+                            }
+                            uiState.value.activePair != null
+                        }
+                        ConnectionMethod.GOOGLE_SIGN_IN,
+                        ConnectionMethod.EMAIL_PAIRING,
+                        ConnectionMethod.REMOTE_CLOUD -> {
+                            uiState.value.activePair != null
+                        }
+                    }
+                },
+                maxCycles = 1
+            )
+            if (connectedMethod != null || uiState.value.activePair != null) {
+                stopBlePairing()
+                stopWifiDirectPairing()
+                stopHotspotHost()
+                _snackbarEvents.tryEmit("Pairing verified — alternative discovery methods stopped.")
+            }
+        }
+    }
+
+    fun stopAutoPairing() {
+        autoPairJob?.cancel()
+        autoPairJob = null
+        autoPairOrchestrator.stop()
+        stopBlePairing()
+        stopWifiDirectPairing()
+        stopHotspotHost()
+    }
+
+    // ---- Private Chat (Offline LAN + Optional Supabase Sync) ----
+    private fun startLocalChatListener() {
+        localChatServerJob?.cancel()
+        localChatServerJob = viewModelScope.launch {
+            pairingManager.startLocalChatServer(expectedPairId = null) { payload ->
+                val activePairId = uiState.value.activePair?.pairId
+                if (activePairId != null && payload.pairId != activePairId && payload.pairId != "local_only") {
+                    return@startLocalChatServer
+                }
+                viewModelScope.launch {
+                    val entity = ChatMessageEntity(
+                        messageId = payload.messageId,
+                        pairId = payload.pairId,
+                        senderUid = payload.senderUid,
+                        senderName = payload.senderName,
+                        body = payload.body,
+                        linkedRecordId = payload.linkedRecordId,
+                        linkedRecordLabel = payload.linkedRecordLabel,
+                        sentAtMillis = payload.sentAtMillis,
+                        deliveryStatus = "DELIVERED",
+                        syncStatus = "SYNCED",
+                        isFromMe = payload.senderUid == currentUserId
+                    )
+                    repository.upsertChatMessage(entity)
+                    if (_profile.value.notifyPartnerAdvance) {
+                        notifier.showDiscreetNotification(
+                            payload.messageId.hashCode(),
+                            "UMBONI",
+                            "New private message from ${payload.senderName}.",
+                            _profile.value.discreetNotifications
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun sendChatMessage(
+        body: String,
+        linkedRecordId: String? = null,
+        linkedRecordLabel: String? = null,
+        peerIpOverride: String? = null
+    ) {
+        val cleanBody = body.trim().take(1500)
+        if (cleanBody.isEmpty()) return
+        val state = uiState.value
+        val pairId = state.activePair?.pairId ?: "local_only"
+        val messageId = "msg_${UUID.randomUUID().toString().replace("-", "").take(20)}"
+        val now = System.currentTimeMillis()
+        val initial = ChatMessageEntity(
+            messageId = messageId,
+            pairId = pairId,
+            senderUid = currentUserId,
+            senderName = state.profile.displayName,
+            body = cleanBody,
+            linkedRecordId = linkedRecordId,
+            linkedRecordLabel = linkedRecordLabel,
+            sentAtMillis = now,
+            deliveryStatus = "QUEUED",
+            syncStatus = "PENDING_UPLOAD",
+            isFromMe = true
+        )
+        viewModelScope.launch {
+            repository.upsertChatMessage(initial)
+
+            var delivered = false
+            // 1. Try direct offline Wi-Fi/Hotspot LAN relay first (zero internet required)
+            val lanResult = pairingManager.sendLocalChatMessage(
+                LocalChatPayload(
+                    messageId = messageId,
+                    pairId = pairId,
+                    senderUid = currentUserId,
+                    senderName = state.profile.displayName,
+                    linkedRecordId = linkedRecordId,
+                    linkedRecordLabel = linkedRecordLabel,
+                    sentAtMillis = now,
+                    body = cleanBody
+                ),
+                explicitPeerIp = peerIpOverride
+            )
+            if (lanResult.isSuccess) {
+                repository.updateChatDeliveryStatus(messageId, "DELIVERED", "SYNCED")
+                delivered = true
+            }
+
+            // 2. Also attempt optional Supabase sync when configured & online
+            if (supabaseClient.isConfigured() && pairingManager.checkOnline() && pairId != "local_only") {
+                val supaRes = supabaseClient.pushChatMessage(initial, accessToken = null)
+                if (supaRes.isSuccess) {
+                    if (!delivered) {
+                        repository.updateChatDeliveryStatus(messageId, "SENT", "SYNCED")
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun syncPendingChatWithSupabase(activePair: PairEntity?): Int {
+        if (!supabaseClient.isConfigured() || activePair == null || !pairingManager.checkOnline()) return 0
+        var count = 0
+        val pending = repository.getPendingChatMessages()
+        for (msg in pending) {
+            if (msg.pairId != activePair.pairId) continue
+            val res = supabaseClient.pushChatMessage(msg, accessToken = null)
+            if (res.isSuccess) {
+                repository.updateChatDeliveryStatus(msg.messageId, "SENT", "SYNCED")
+                count++
+            }
+        }
+        val remote = supabaseClient.fetchChatMessages(activePair.pairId, currentUserId, accessToken = null)
+        remote.onSuccess { list -> repository.upsertChatMessages(list) }
+        return count
+    }
+
+    fun checkSupabaseHealth() {
+        viewModelScope.launch {
+            val res = supabaseClient.checkHealth(accessToken = null)
+            _supabaseHealthNote.value = res.getOrElse { it.localizedMessage ?: "Supabase unreachable" }
+            _snackbarEvents.tryEmit(_supabaseHealthNote.value.orEmpty())
         }
     }
 
@@ -928,6 +1164,8 @@ class UmboniViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        autoPairJob?.cancel()
+        localChatServerJob?.cancel()
         cancelListeners()
         pairingManager.release()
     }

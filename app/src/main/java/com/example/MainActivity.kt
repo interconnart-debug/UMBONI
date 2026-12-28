@@ -66,6 +66,7 @@ import com.example.ui.UmboniViewModel
 import com.example.ui.auth.signOutUser
 import com.example.ui.components.PinLockOverlay
 import com.example.ui.screens.CalendarScreen
+import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.PairingScreen
 import com.example.ui.screens.RecordScreen
@@ -189,6 +190,9 @@ private fun UmboniAppScaffold(
 
     var currentTab by remember { mutableStateOf(UmboniTab.HOME) }
     var recordInitialMode by remember { mutableIntStateOf(0) }
+    var showChat by remember { mutableStateOf(false) }
+    var chatLinkedRecordId by remember { mutableStateOf<String?>(null) }
+    var chatLinkedRecordLabel by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.snackbarEvents.collect { msg ->
@@ -209,7 +213,7 @@ private fun UmboniAppScaffold(
         }
     }
 
-    if (currentTab != UmboniTab.HOME && !showPairing) {
+    if (currentTab != UmboniTab.HOME && !showPairing && !showChat) {
         BackHandler { currentTab = UmboniTab.HOME }
     }
 
@@ -269,7 +273,28 @@ private fun UmboniAppScaffold(
                         onSignOutComplete = onEmailAuthStateChanged
                     )
                 },
+                onStartAutoPair = viewModel::startAutoPairing,
+                onStopAutoPair = viewModel::stopAutoPairing,
                 onClose = { onShowPairingChange(false) }
+            )
+        } else if (showChat) {
+            ChatScreen(
+                state = state,
+                initialLinkedRecordId = chatLinkedRecordId,
+                initialLinkedRecordLabel = chatLinkedRecordLabel,
+                onSendMessage = { body, recId, recLabel, peerIp ->
+                    viewModel.sendChatMessage(body, recId, recLabel, peerIp)
+                },
+                onSyncNow = { viewModel.flushQueueNow(silent = false) },
+                onOpenPairing = {
+                    showChat = false
+                    onShowPairingChange(true)
+                },
+                onClose = {
+                    showChat = false
+                    chatLinkedRecordId = null
+                    chatLinkedRecordLabel = null
+                }
             )
         } else {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -356,7 +381,12 @@ private fun UmboniAppScaffold(
                                         },
                                         onDeleteAdvance = viewModel::deleteAdvance,
                                         onRespondRoleTransfer = viewModel::respondToRoleTransfer,
-                                        onSyncNow = { viewModel.flushQueueNow(silent = false) }
+                                        onSyncNow = { viewModel.flushQueueNow(silent = false) },
+                                        onOpenChat = { recId, recLabel ->
+                                            chatLinkedRecordId = recId
+                                            chatLinkedRecordLabel = recLabel
+                                            showChat = true
+                                        }
                                     )
 
                                     UmboniTab.CALENDAR -> CalendarScreen(
@@ -386,7 +416,12 @@ private fun UmboniAppScaffold(
                                                 onRespondAdvance = { _, _, _, _, _ -> },
                                                 onDeleteAdvance = {},
                                                 onRespondRoleTransfer = viewModel::respondToRoleTransfer,
-                                                onSyncNow = { viewModel.flushQueueNow(silent = false) }
+                                                onSyncNow = { viewModel.flushQueueNow(silent = false) },
+                                                onOpenChat = { recId, recLabel ->
+                                                    chatLinkedRecordId = recId
+                                                    chatLinkedRecordLabel = recLabel
+                                                    showChat = true
+                                                }
                                             )
                                         }
                                     }
@@ -424,6 +459,7 @@ private fun UmboniAppScaffold(
                                         onMessage = { msg ->
                                             scope.launch { snackbarHostState.showSnackbar(msg) }
                                         },
+                                        onCheckSupabaseHealth = viewModel::checkSupabaseHealth,
                                         onSignOut = {
                                             signOutUser(
                                                 credentialManager = credentialManager,

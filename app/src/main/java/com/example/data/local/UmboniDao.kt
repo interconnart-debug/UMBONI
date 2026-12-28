@@ -76,4 +76,23 @@ interface UmboniDao {
 
     @Query("DELETE FROM daily_activities")
     suspend fun clearDailyActivities()
+
+    @Query("SELECT * FROM chat_messages WHERE pairId = :pairId ORDER BY sentAtMillis ASC")
+    fun observeChatMessages(pairId: String): Flow<List<ChatMessageEntity>>
+
+    @Query("SELECT * FROM chat_messages ORDER BY sentAtMillis ASC")
+    fun observeAllChatMessages(): Flow<List<ChatMessageEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertChatMessage(entity: ChatMessageEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertChatMessages(entities: List<ChatMessageEntity>)
+
+    @Query("SELECT * FROM chat_messages WHERE syncStatus = 'PENDING_UPLOAD' ORDER BY sentAtMillis ASC")
+    suspend fun getPendingChatMessages(): List<ChatMessageEntity>
+
+    @Query("UPDATE chat_messages SET deliveryStatus = :deliveryStatus, syncStatus = :syncStatus WHERE messageId = :messageId")
+    suspend fun updateChatDeliveryStatus(messageId: String, deliveryStatus: String, syncStatus: String)
 }
+

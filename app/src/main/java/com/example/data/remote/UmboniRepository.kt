@@ -5,6 +5,7 @@ import android.util.Log
 import com.example.BuildConfig
 import com.example.R
 import com.example.data.local.AdvanceEntity
+import com.example.data.local.ChatMessageEntity
 import com.example.data.local.DailyActivityEntity
 import com.example.data.local.OfflineSyncQueueEntity
 import com.example.data.local.PairEntity
@@ -99,7 +100,22 @@ class UmboniRepository(
     val localAdvances: Flow<List<AdvanceEntity>> = dao.observeAdvances()
     val localDailyActivities: Flow<List<DailyActivityEntity>> = dao.observeDailyActivities()
     val localPairs: Flow<List<PairEntity>> = dao.observePairs()
+    val localChatMessages: Flow<List<ChatMessageEntity>> = dao.observeAllChatMessages()
     val pendingQueueCount: Flow<Int> = dao.observeQueue().map { it.size }
+
+    suspend fun upsertChatMessage(message: ChatMessageEntity) {
+        dao.upsertChatMessage(message)
+    }
+
+    suspend fun upsertChatMessages(messages: List<ChatMessageEntity>) {
+        if (messages.isNotEmpty()) dao.upsertChatMessages(messages)
+    }
+
+    suspend fun getPendingChatMessages(): List<ChatMessageEntity> = dao.getPendingChatMessages()
+
+    suspend fun updateChatDeliveryStatus(messageId: String, deliveryStatus: String, syncStatus: String) {
+        dao.updateChatDeliveryStatus(messageId, deliveryStatus, syncStatus)
+    }
 
     // ---- Reactive Firestore streams ----
     fun observeProfile(userId: String): Flow<UserProfile?> = flow {

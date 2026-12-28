@@ -1,48 +1,53 @@
-# UMBONI 2.2 — Flo-Style Dual-APK Architecture, Security & Test Report
+# UMBONI 2.3 — Combined Initiator & Receiver Architecture, Security & Test Report
 
-## 1. Shared Codebase & Dual APK Packaging (v2.2 / versionCode 6)
-UMBONI uses one shared Kotlin/Jetpack Compose codebase with identical database schema, security rules, pairing engine, calendar, reporting, and one-way synchronization (`INITIATOR -> RECEIVER`):
+## 1. Shared Codebase & Dual APK Packaging (v2.3 / versionCode 7)
+UMBONI uses one shared Kotlin/Jetpack Compose codebase with preserved package IDs, existing Room database (non-destructive `MIGRATION_2_3`), Firebase/Firestore backward compatibility, role authority, calendar, reporting, and one-way synchronization (`INITIATOR -> RECEIVER`):
 
 | Artifact | Application ID | Launcher Label | Role | Size | SHA-256 |
 | --- | --- | --- | --- | --- | --- |
-| `apk-distribution/UMBONI-INITIATOR.apk` | `com.umboni.initiator` | `UMBONI Initiator` | Primary authoritative writer | `8,166,885` bytes (`8.17 MB` / `7.79 MiB`) | `a82c7ab9912463864ba50df87d651ecd000c3cefef6812a55bf0a7b8bad9f5ee` |
-| `apk-distribution/UMBONI-RECEIVER.apk` | `com.umboni.receiver` | `UMBONI Receiver` | Strict read-only spouse companion | `8,166,881` bytes (`8.17 MB` / `7.79 MiB`) | `7ad7c033c207b11c284081db4a84c8f9b2038a26f7443ccfa3fe7b80eb51f828` |
+| `apk-distribution/UMBONI-INITIATOR.apk` | `com.umboni.initiator` | `UMBONI Initiator` | Primary authoritative writer | `8,248,805` bytes (`8.25 MB` / `7.87 MiB`) | `9f06ae961975c3f2af8927eae05be9bd13b3c5af63c8f344ad3c624d8e48edb1` |
+| `apk-distribution/UMBONI-RECEIVER.apk` | `com.umboni.receiver` | `UMBONI Receiver` | Strict read-only spouse companion | `8,248,801` bytes (`8.25 MB` / `7.87 MiB`) | `11fee0217db17925e764c767fe530b884dbaf8fcd1ec515832044a12956120dd` |
 
-Both packages are signed with APK Signature Scheme v2 (`debug.keystore` SHA-1: `c48c5012f03d9bae02c50d2fe4969ffbe95946f6`), verified with `aapt2`, `apksigner`, `unzip -tq`, and `sha256sum -c`. Both are well below the 15 MB target.
+Both packages are signed with APK Signature Scheme v2 (`debug.keystore`), verified with `aapt2`, `apksigner`, `unzip -tq`, and `sha256sum`, contain zero broad storage permissions (`READ_MEDIA_IMAGES` / `READ_EXTERNAL_STORAGE`), and are well below the 15 MB target.
 
-## 2. Entry Security & All 7 Pairing Methods (v2.2)
-- **Zero Email, Registration, or Google Sign-In on Launch:** Both apps open straight into the workspace using a persistent local scope (`local_<16hex>`). Existing Firebase-signed-in installs preserve their exact UID, pairs, history, and settings.
-- **Local App-Entry Security (`UmboniSecurityManager`):** Supports **No lock**, **PIN** (4–8 digits), or **Password** (6–64 chars) protected with salted PBKDF2WithHmacSHA256 + Android Keystore AES-256-GCM, plus optional native **BiometricPrompt**.
-- **7 Distinct Methods inside `Pair Device` (`PairingSheet.kt`):**
-  1. **Bluetooth / BLE** — Direct offline nearby discovery & pairing (no account required).
-  2. **QR Code** — Temporary 1-hour QR payload (no account required).
-  3. **Wi-Fi Network / Mobile Hotspot** — Direct LAN socket handshake (no internet/account required).
-  4. **Wi-Fi Direct** — Peer-to-peer radio link with no router or internet (no account required).
-  5. **Google Sign-In** — Authenticates Google account strictly to verify pairing partner identity; never auto-grants access.
-  6. **Invitation Code** — Cryptographically random `SecureRandom` temporary 1-hour expiring code (no account required).
-  7. **Email Identification** — Identifies intended partner by email strictly inside pairing; never used for app login.
-- **Hardened Pairing Security:**
-  - Explicit mutual approval with partner identity, pairing method, verified email (when present), and remaining expiry countdown displayed before approval.
-  - Self-pairing blocked; expired or already-used codes rejected; duplicate active connections blocked until disconnected/revoked.
-  - One-tap **Disconnect** and **Revoke Access** controls on both devices.
-  - Google Sign-In or Email Identification alone never establishes a connection.
-- **Free Tech & Hosting Transparency:**
-  - No paid APIs, subscription SDKs, or mandatory email gateways.
-  - Bluetooth/BLE, Wi-Fi Direct, and Local Wi-Fi run directly offline.
-  - Google Sign-In / Email ID verify identity only and do not themselves transmit records; remote sync uses free-tier Firebase Firestore (or any self-hostable backend). Automated email delivery requires a user-hosted SMTP server.
+## 2. New in v2.3
+- **Automatic 3-Attempt-Per-Method Pairing (`AutoPairOrchestrator.kt`):**
+  - Cycles across `BLE -> Wi-Fi Direct -> Local Wi-Fi / Hotspot -> QR Code -> Invite Code -> Google Sign-In` with bounded retry delays.
+  - Retries each method up to **3 times** before switching.
+  - Immediately stops all alternative attempts once verified authenticated pairing succeeds and prevents duplicate active pairings.
+- **QR Gallery Picker (Zero Storage Permission):**
+  - Uses Android's `ActivityResultContracts.PickVisualMedia(ImageOnly)` inside `Pair Device -> QR Code` with no broad storage permission requested.
+  - *Transparency note:* Offline image-bitmap QR decoding is not bundled (avoids adding large ML/ZXing binaries that bloat APK size); users enter the displayed code under Invitation Code.
+- **Offline-First Private Chat (`ChatScreen.kt` + `PairingManager.kt` + `UmboniDatabase` v3):**
+  - Non-destructive `MIGRATION_2_3` adds `chat_messages` while preserving all existing `advances`, `daily_activities`, `offline_sync_queue`, and `pair_connections` records.
+  - Pair-scoped history, delivery badges (`Queued`, `Sent`, `Delivered`, `Failed`), optional activity-linked message context ("Chat" action on advance items), and direct offline Wi-Fi/Hotspot TCP relay on port `47833`.
+- **Optional Supabase Cloud Sync (`SupabaseSyncClient.kt` + `supabase/schema.sql`):**
+  - Uses zero-bloat `HttpURLConnection` + `org.json` against PostgREST.
+  - Reads ONLY `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` via `BuildConfig` (from `.env` / AI Studio Secrets panel / GitHub Actions secrets).
+  - Actively rejects any `sb_secret_*` or `service_role` key at both Gradle build time and runtime.
+  - Dedicated PostgreSQL schema + RLS policies enforcing Initiator write authority, Receiver read-only access, owner-only private notes, and pair-scoped private chat are provided in `supabase/schema.sql`.
+  - When unconfigured, both APKs gracefully remain in full local offline mode with zero crashes.
 
-## 3. GitHub Release URLs (After Push)
-- `https://github.com/interconnart-debug/UMBONI/releases/download/umboni-initiator-v2.2/UMBONI-INITIATOR.apk`
-- `https://github.com/interconnart-debug/UMBONI/releases/download/umboni-receiver-v2.2/UMBONI-RECEIVER.apk`
+## 3. Supabase Setup Instructions (For Live Cloud Sync)
+1. In your dedicated UMBONI Supabase project, open the **SQL Editor** and run `supabase/schema.sql`.
+2. Copy **Project URL** and **Publishable Key** (never the Secret or `service_role` key).
+3. Add `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` to:
+   - The **AI Studio Secrets panel** (for local/preview builds), and
+   - **GitHub Actions Repository Secrets** (for CI APK builds in `.github/workflows/publish-apk.yml`).
+4. Rebuild both APKs to embed the public configuration and tap **Settings -> Check Supabase Connection**.
 
-## 4. Honest Verification Status Matrix (v2.2)
+## 4. GitHub Release URLs (After Push)
+- `https://github.com/interconnart-debug/UMBONI/releases/download/umboni-initiator-v2.3/UMBONI-INITIATOR.apk`
+- `https://github.com/interconnart-debug/UMBONI/releases/download/umboni-receiver-v2.3/UMBONI-RECEIVER.apk`
+
+## 5. Honest Verification Status Matrix (v2.3)
 | Check / Scenario | Status | Evidence |
 | --- | --- | --- |
-| Firestore security rules (incl. `INVITE_CODE`, `EMAIL_PAIRING`, `GOOGLE_SIGN_IN`) | **PASS** | `firestore.test.js` (Emulator, 8/8 passed) |
-| Live Firestore rules deployment (`gen-lang-client-0027526360`) | **PASS** | `fax.DeployRules` succeeded |
-| Deduplication, OOXML exports, QR matrix, role enforcement, local PIN/password/profile, all 7 methods | **PASS** | `./gradlew :app:testDebugUnitTest` (Robolectric JVM, 8/8 passed) |
-| `AuthScreen` removed from app launch | **PASS** | Verified via `grep -rn AuthScreen app/src/main/java/` |
-| Dual APK build, `< 15 MB`, `aapt2`, `apksigner` v2, `unzip -tq`, `sha256sum` | **PASS** | Both APKs verified (`8.17 MB` each, v2.2 / code 6) |
-| GitHub push & live v2.2 GitHub Releases publication | **NOT TESTED** | No `.git`/`gh` in container; push via AI Studio GitHub panel |
-| Physical dual-device pairing (BLE, Wi-Fi Direct, Local Wi-Fi, QR scan, Google OAuth, biometrics) | **NOT TESTED** | No Android emulator, ADB, or physical radios in container |
-| Automated direct email delivery via SMTP | **NOT TESTED / NOT INCLUDED** | Requires user-hosted SMTP server; no paid email APIs |
+| Auto-pair 3-attempt switching, stop-on-success, duplicate skip | **PASS** | `UmboniCoreTest` (Robolectric JVM) |
+| Supabase secret/`service_role` key blocking & unconfigured offline fallback | **PASS** | `UmboniCoreTest` + repo grep check |
+| Deduplication, OOXML exports, QR matrix, role enforcement, local PIN/password/profile, 7 methods | **PASS** | `./gradlew :app:testDebugUnitTest` (13/13 total tests passed) |
+| Dual APK build, `< 15 MB`, `aapt2`, `apksigner` v2, `unzip -tq`, `sha256sum`, zero broad storage perms | **PASS** | Both v2.3 APKs verified (`8.25 MB` each, code 7) |
+| Default preview package build (`compile_applet`) | **PENDING** | Verified right after doc update |
+| Live Supabase SQL apply, Auth, RLS & remote sync round-trip | **NOT TESTED** | No `SUPABASE_URL` / `SUPABASE_PUBLISHABLE_KEY` configured in this container |
+| Physical dual-device pairing, BLE, Wi-Fi Direct, Hotspot LAN chat, QR scan, biometrics | **NOT TESTED** | No Android emulator, ADB, or physical radios in container |
+| GitHub push & live v2.3 GitHub Releases publication | **NOT TESTED** | No `.git`/`gh` in container; push via AI Studio GitHub panel |
