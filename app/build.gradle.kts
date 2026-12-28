@@ -81,15 +81,23 @@ android {
         }
       }
     }
-    fun resolveSafePublicEnv(key: String): String {
-      val raw = (System.getenv(key) ?: dotEnvProps[key] ?: "").trim()
+    fun resolveSafePublicEnv(key: String, defaultValue: String = ""): String {
+      val raw = (
+        System.getenv(key)?.ifBlank { null }
+          ?: dotEnvProps[key]?.ifBlank { null }
+          ?: defaultValue
+      ).trim()
       val lower = raw.lowercase()
       if (lower.startsWith("sb_secret_") || lower.contains("service_role")) {
         throw GradleException("SECURITY ERROR: Refusing to embed secret/service_role key for $key in Android APK.")
       }
       return raw.replace("\\", "\\\\").replace("\"", "\\\"")
     }
-    buildConfigField("String", "SUPABASE_URL", "\"${resolveSafePublicEnv("SUPABASE_URL")}\"")
+    buildConfigField(
+      "String",
+      "SUPABASE_URL",
+      "\"${resolveSafePublicEnv("SUPABASE_URL", "https://fskbodpyuismkuehnxfy.supabase.co")}\""
+    )
     buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"${resolveSafePublicEnv("SUPABASE_PUBLISHABLE_KEY")}\"")
 
     minSdk = 24
